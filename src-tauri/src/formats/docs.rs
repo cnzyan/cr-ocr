@@ -449,6 +449,14 @@ fn run_ps(ctx: &mut RunCtx, path: &Path) -> Result<TaskResult> {
     Ok(TaskResult::build(units, elapsed, total, 0))
 }
 
+/// 清空 Ghostscript 探测缓存（安装完 / 手动点「重新检测环境」时调用）
+pub fn invalidate_ghostscript_cache() {
+    static CACHE: std::sync::Mutex<Option<(String, Option<PathBuf>)>> = std::sync::Mutex::new(None);
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = None;
+    }
+}
+
 pub fn find_ghostscript(configured: &str) -> Option<PathBuf> {
     // 结果缓存：避免每次 app_env() 都去 spawn 多个进程探测
     static CACHE: std::sync::Mutex<Option<(String, Option<PathBuf>)>> = std::sync::Mutex::new(None);
@@ -475,22 +483,33 @@ fn find_ghostscript_inner(configured: &str) -> Option<PathBuf> {
             return Some(p);
         }
     }
-    // 常见安装位置
-    for root in [
-        r"C://Program Files//gs",
-        r"C://Program Files (x86)//gs",
-        r"C://Program Files//Ghostscript",
-        r"C://Program Files (x86)//Ghostscript",
-    ] {
-        let Ok(entries) = std::fs::read_dir(root) else { continue };
+    // 常见安装位置（含 per-user 安装与自定义目录）
+    let mut roots: Vec<PathBuf> = vec![
+        PathBuf::from(r"C://Program Files//gs"),
+        PathBuf::from(r"C://Program Files (x86)//gs"),
+        PathBuf::from(r"C://Program Files//Ghostscript"),
+        PathBuf::from(r"C://Program Files (x86)//Ghostscript"),
+    ];
+    for var in ["LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(base) = std::env::var_os(var) {
+            let base = PathBuf::from(base);
+            roots.push(base.join("gs"));
+            roots.push(base.join("Ghostscript"));
+            roots.push(base.join("Programs").join("gs"));
+        }
+    }
+
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(&root) else { continue };
         let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         dirs.sort();
         dirs.reverse();
         for dir in dirs {
             for exe in ["gswin64c.exe", "gswin32c.exe"] {
-                let candidate = dir.join("bin").join(exe);
-                if candidate.is_file() {
-                    return Some(candidate);
+                for candidate in [dir.join("bin").join(exe), dir.join(exe)] {
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
                 }
             }
         }
@@ -703,6 +722,21 @@ fn be_u32(data: &[u8], pos: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_installed_ghostscript() {
+        // 仅在系统已安装时校验探测逻辑
+        let base = PathBuf::from(r"C://Program Files//gs");
+        if !base.is_dir() {
+            return;
+        }
+        crate::formats::docs::invalidate_ghostscript_cache();
+        let found = find_ghostscript("");
+        println!("找到: {found:?}");
+        assert!(found.is_some(), "已安装 Ghostscript 但未被探测到");
+        let path = found.unwrap();
+        assert!(path.ends_with("bin\\gswin64c.exe") || path.ends_with("bin/gswin64c.exe"), "{path:?}");
+    }
 
     #[test]
     fn strips_html() {

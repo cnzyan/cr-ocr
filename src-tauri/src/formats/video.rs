@@ -217,6 +217,14 @@ fn probe_duration(ffprobe: &Option<PathBuf>, path: &Path) -> Option<f32> {
     String::from_utf8_lossy(&out.stdout).trim().parse::<f32>().ok()
 }
 
+/// 清空 ffmpeg 探测缓存（「重新检测环境」时调用）
+pub fn invalidate_ffmpeg_cache() {
+    static CACHE: std::sync::Mutex<Option<(String, Option<PathBuf>)>> = std::sync::Mutex::new(None);
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = None;
+    }
+}
+
 pub fn resolve_ffmpeg(configured: &str) -> Option<PathBuf> {
     // 结果缓存，避免每次 app_env() 都去探测一遍（也减少子进程创建）
     static CACHE: std::sync::Mutex<Option<(String, Option<PathBuf>)>> = std::sync::Mutex::new(None);

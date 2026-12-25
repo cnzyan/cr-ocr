@@ -136,7 +136,7 @@ export function ResultPanel({
             title="按原图位置还原缩进与多列（每个页/帧可单独切换）"
             disabled={!unit}
           >
-            排版{layoutCount ? ` · ${layoutCount}` : ""}
+            排版
           </button>
           <button className="btn tiny" onClick={() => copy(view === "text" ? allText : currentText)}>
             复制
@@ -214,8 +214,9 @@ export function ResultPanel({
                     <button
                       className={`btn tiny ${isLayout(u) ? "primary" : "ghost"}`}
                       onClick={() => toggleLayout(u)}
+                      title={isLayout(u) ? "点击关闭排版" : "点击按原图排版"}
                     >
-                      {isLayout(u) ? "排版中" : "排版"}
+                      排版
                     </button>
                   </div>
                   <pre className="text-pre">{textOf(u) || "（无文字）"}</pre>

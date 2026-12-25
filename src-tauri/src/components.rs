@@ -4,7 +4,6 @@
 //! 作为「手动指定路径」的补充。
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
 use anyhow::{anyhow, Result};
@@ -164,7 +163,11 @@ pub fn install_with(
     progress(0.9, "解压/安装中…");
     match spec.archive {
         Archive::Zip => extract_zip(&archive_path, &target)?,
-        Archive::Installer => run_installer(&archive_path, &target, spec.exe, progress)?,
+        Archive::Installer => {
+            let found = run_installer(&archive_path, &target, spec.exe, progress)?;
+            let _ = std::fs::remove_file(&archive_path);
+            return Ok(found);
+        }
     }
 
     let exe = find_exe(&target, spec.exe)
@@ -289,46 +292,14 @@ fn run_installer(
     target: &Path,
     exe: &str,
     progress: &mut dyn FnMut(f32, &str),
-) -> Result<()> {
-    // Ghostscript 的安装包强制要求管理员权限：非管理员下静默安装会静默失败（退出码 1、无文件），
-    // 直接走 UAC 提权，避免先白等一次失败的安装。
-    if is_elevation_required_status() {
-        return elevate_install(archive, target, exe, progress);
-    }
-
-    let mut cmd = Command::new(archive);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    // NSIS：/S 静默，/D 指定安装目录（必须是最后一个参数且不带引号）
-    cmd.arg("/S")
-        .arg(format!("/D={}", target.display()))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    match cmd.spawn() {
-        Ok(mut child) => {
-            let status = child.wait().map_err(|e| anyhow!("等待安装程序失败: {e}"))?;
-            if status.success() {
-                Ok(())
-            } else {
-                elevate_install(archive, target, exe, progress)
-            }
-        }
-        Err(e) => {
-            if is_elevation_required(&e) {
-                elevate_install(archive, target, exe, progress)
-            } else {
-                Err(anyhow!("无法运行安装程序: {e}"))
-            }
-        }
-    }
+) -> Result<PathBuf> {
+    // Ghostscript 安装包必须管理员权限，且 `/S /D=` 会被忽略（表现为静默挂起），
+    // 所以直接弹它自己的安装向导，装完再自动定位。
+    elevate_install(archive, target, exe, progress)
 }
 
 /// 当前进程是否非管理员（非管理员时安装包一律走 UAC）
+#[allow(dead_code)]
 fn is_elevation_required_status() -> bool {
     #[cfg(windows)]
     {
@@ -344,74 +315,137 @@ fn is_elevation_required_status() -> bool {
     }
 }
 
-/// os error 740 = ERROR_ELEVATION_REQUIRED（安装包要求管理员权限）
-fn is_elevation_required(err: &std::io::Error) -> bool {
-    err.raw_os_error() == Some(740)
-}
-
-/// 用 ShellExecuteW("runas") 提起 UAC，把安装包以管理员身份静默安装到目标目录
+/// 用 ShellExecuteExW("runas") 提起 UAC 运行安装包，并等待其结束。
+///
+/// Ghostscript 的安装包不支持真正的「静默安装到指定目录」（`/S` + `/D=` 会被忽略，
+/// 表现为一直挂起），因此改为弹出它自己的安装向导，由用户点完，再自动定位安装结果。
 #[cfg(windows)]
 fn elevate_install(
     archive: &Path,
     target: &Path,
     exe: &str,
     progress: &mut dyn FnMut(f32, &str),
-) -> Result<()> {
+) -> Result<PathBuf> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
+
+    #[repr(C)]
+    struct ShellExecuteInfo {
+        cb_size: u32,
+        f_mask: u32,
+        hwnd: *mut core::ffi::c_void,
+        lp_verb: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show: i32,
+        h_inst_app: *mut core::ffi::c_void,
+        lp_id_list: *mut core::ffi::c_void,
+        lp_class: *const u16,
+        hkey_class: *mut core::ffi::c_void,
+        dw_hot_key: u32,
+        h_icon: *mut core::ffi::c_void,
+        h_process: *mut core::ffi::c_void,
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteExW(info: *mut ShellExecuteInfo) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn WaitForSingleObject(handle: *mut core::ffi::c_void, millis: u32) -> u32;
+        fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
+        fn GetLastError() -> u32;
+    }
+
+    const SEE_MASK_NOCLOSEPROCESS: u32 = 0x0000_0040;
+    const SW_SHOWNORMAL: i32 = 1;
+    const WAIT_OBJECT_0: u32 = 0;
+    const ERROR_CANCELLED: u32 = 1223;
 
     fn wide(s: &OsStr) -> Vec<u16> {
         s.encode_wide().chain(std::iter::once(0)).collect()
     }
 
-    #[link(name = "shell32")]
-    extern "system" {
-        fn ShellExecuteW(
-            hwnd: *mut core::ffi::c_void,
-            lp_operation: *const u16,
-            lp_file: *const u16,
-            lp_parameters: *const u16,
-            lp_directory: *const u16,
-            n_show_cmd: i32,
-        ) -> *mut core::ffi::c_void;
-    }
-
-    progress(0.92, "需要管理员权限，请在 UAC 弹窗中点击「是」…");
+    progress(
+        0.92,
+        "请在弹出的安装向导中完成 Ghostscript 安装（默认目录即可），装完会自动识别路径…",
+    );
 
     let op = wide(OsStr::new("runas"));
     let file = wide(archive.as_os_str());
-    let params = wide(OsStr::new(&format!("/S /D={}", target.display())));
-    let dir = wide(target.as_os_str());
+    let params = wide(OsStr::new(""));
+    let dir = wide(archive.parent().unwrap_or(target).as_os_str());
 
-    // SW_HIDE = 0，避免弹出安装界面
-    let ret = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            op.as_ptr(),
-            file.as_ptr(),
-            params.as_ptr(),
-            dir.as_ptr(),
-            0,
-        )
-    } as isize;
+    let mut info = ShellExecuteInfo {
+        cb_size: std::mem::size_of::<ShellExecuteInfo>() as u32,
+        f_mask: SEE_MASK_NOCLOSEPROCESS,
+        hwnd: std::ptr::null_mut(),
+        lp_verb: op.as_ptr(),
+        lp_file: file.as_ptr(),
+        lp_parameters: params.as_ptr(),
+        lp_directory: dir.as_ptr(),
+        n_show: SW_SHOWNORMAL,
+        h_inst_app: std::ptr::null_mut(),
+        lp_id_list: std::ptr::null_mut(),
+        lp_class: std::ptr::null(),
+        hkey_class: std::ptr::null_mut(),
+        dw_hot_key: 0,
+        h_icon: std::ptr::null_mut(),
+        h_process: std::ptr::null_mut(),
+    };
 
-    if ret <= 32 {
+    let ok = unsafe { ShellExecuteExW(&mut info) } != 0;
+    if !ok {
+        let code = unsafe { GetLastError() };
+        if code == ERROR_CANCELLED {
+            return Err(anyhow!(
+                "已取消管理员授权。可稍后重试，或手动安装 Ghostscript 后在设置里指定 gswin64c.exe"
+            ));
+        }
         return Err(anyhow!(
-            "安装需要管理员权限，UAC 请求被拒绝或无法启动（ShellExecute 返回 {ret}）。\
-             可选：右键以管理员身份运行安装包，或手动安装后在设置里指定 gswin64c.exe 路径"
+            "无法启动安装程序（错误码 {code}）。可手动安装 Ghostscript 后指定 gswin64c.exe"
         ));
     }
 
-    // ShellExecute 不返回进程句柄，改为轮询可执行文件是否出现
-    progress(0.94, "正在安装（约需 10-60 秒）…");
-    for _ in 0..120 {
-        std::thread::sleep(std::time::Duration::from_millis(1000));
-        if find_exe(target, exe).is_some() {
-            return Ok(());
+    if !info.h_process.is_null() {
+        // 最多等 10 分钟，期间每秒回报一次进度
+        let mut waited = 0u32;
+        loop {
+            let r = unsafe { WaitForSingleObject(info.h_process, 1000) };
+            waited += 1;
+            if r == WAIT_OBJECT_0 {
+                break;
+            }
+            if waited % 5 == 0 {
+                progress(0.94, &format!("等待安装向导完成…（{waited} 秒）"));
+            }
+            if waited >= 600 {
+                unsafe { CloseHandle(info.h_process) };
+                return Err(anyhow!(
+                    "等待安装向导超时（10 分钟）。请手动安装 Ghostscript 后在设置里指定 gswin64c.exe"
+                ));
+            }
         }
+        unsafe { CloseHandle(info.h_process) };
     }
+
+    progress(0.97, "安装结束，正在定位 Ghostscript…");
+    crate::formats::docs::invalidate_ghostscript_cache();
+    // 先看目标目录，再找系统默认安装位置
+    for _ in 0..10 {
+        if let Some(found) = find_exe(target, exe) {
+            return Ok(found);
+        }
+        if let Some(found) = crate::formats::docs::find_ghostscript("") {
+            return Ok(found);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+
     Err(anyhow!(
-        "等待安装完成超时：请在 UAC 弹窗中允许安装，或手动安装后指定 gswin64c.exe 路径"
+        "安装向导已结束，但没有找到 {exe}。请在设置 → PS / EPS 里手动选择 gswin64c.exe"
     ))
 }
 
@@ -421,7 +455,7 @@ fn elevate_install(
     _target: &Path,
     _exe: &str,
     _progress: &mut dyn FnMut(f32, &str),
-) -> Result<()> {
+) -> Result<PathBuf> {
     Err(anyhow!("当前平台不支持提权安装，请手动安装后指定路径"))
 }
 
@@ -485,14 +519,6 @@ mod tests {
         let out = std::process::Command::new(&exe).arg("-version").output().unwrap();
         assert!(out.status.success());
         println!("{}", String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or(""));
-    }
-
-    #[test]
-    fn detects_elevation_error() {
-        let e = std::io::Error::from_raw_os_error(740);
-        assert!(is_elevation_required(&e));
-        let other = std::io::Error::from_raw_os_error(5);
-        assert!(!is_elevation_required(&other));
     }
 
     #[test]

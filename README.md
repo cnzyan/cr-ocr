@@ -112,9 +112,9 @@ cargo test --test ocr_smoke -- --nocapture   # 查看逐行识别结果
 
 ### 隐私
 
-所有识别均在本机完成，不上传图片/文档/视频/截图/识别结果，无统计埋点。唯一联网行为是在设置中手动点击「下载高精度模型」时从 hf-mirror 下载模型文件。配置与模型保存在用户数据目录（`%APPDATA%\com.crocr.app`），删除即清除；程序不安装后台服务、不留驻进程。剪贴板只在点击「复制」时写入；只有在主动触发框选/全屏截屏时才截屏。
+所有识别均在本机完成，不上传图片/文档/视频/截图/识别结果，无统计埋点、无账号体系。联网行为只有三类且都由用户主动触发：下载高精度模型、一键下载 ffmpeg/Ghostscript、点击邮箱地址；下载前会对候选源（hf-mirror 与 ghfast/gh-proxy/ghproxy.net 等公共 GitHub 镜像）做约 256 KB 的小样本测速再连最快源，镜像只能看到请求的文件地址，看不到识别内容。配置、模型与组件保存在用户数据目录（`%APPDATA%\com.crocr.app` 下的 `models/`、`components/`），删除即清除；程序不安装后台服务、不留驻进程。剪贴板只在点击「复制」时写入；只有在主动触发框选/全屏截屏时才截屏。Ghostscript 一键安装会请求 UAC 管理员权限，由系统与官方安装器完成。
 
-第三方组件：ONNX Runtime（MIT）、pdfium（BSD-3-Clause）、RapidOCR 模型（Apache-2.0）、rxing（Apache-2.0）、Tauri（MIT/Apache-2.0）、Ghostscript（AGPL，仅在你自行安装并识别 PS/EPS 时被调用）。
+开源引用：Tauri 2（MIT/Apache-2.0）、ONNX Runtime（MIT）、RapidOCR PP-OCRv4 模型（Apache-2.0）、pdfium（BSD-3-Clause）、pdfium-render（MIT）、rxing/ZXing（Apache-2.0）、image/zip/quick-xml/xcap/serde 等（MIT/Apache-2.0）、NSIS（zlib/libpng）。Ghostscript（AGPL-3.0）与 FFmpeg（LGPL/GPL）**不随程序分发**，仅在你自行下载或安装后被调用，许可与合规义务由所用发行版决定。
 
 ### 未成年人保护
 

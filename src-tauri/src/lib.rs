@@ -64,6 +64,9 @@ fn refresh_env_async(app: &AppHandle) {
     std::thread::spawn(move || {
         let state = app.state::<SharedState>();
         let started = std::time::Instant::now();
+        // 每次刷新都重新探测（用户可能刚装好 ffmpeg / Ghostscript）
+        formats::docs::invalidate_ghostscript_cache();
+        formats::video::invalidate_ffmpeg_cache();
         let info = build_env(&state);
         eprintln!("[env] 环境检测耗时 {:?}", started.elapsed());
         if let Ok(mut slot) = state.env_cache.lock() {

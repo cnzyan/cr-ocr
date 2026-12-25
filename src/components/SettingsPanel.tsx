@@ -247,7 +247,11 @@ export function SettingsPanel({
             <div className="grid">
               <Field
                 label="Ghostscript 路径"
-                hint={env?.ghostscript ? `已找到: ${env.ghostscript}` : "未检测到，PS/EPS 需要它渲染；留空自动探测"}
+                hint={
+                  env?.ghostscript
+                    ? `已找到: ${env.ghostscript}`
+                    : "未检测到；「一键下载」会带管理员授权弹出 Ghostscript 安装向导，装完自动识别路径"
+                }
               >
                 <div className="row-inline">
                   <input
@@ -553,27 +557,48 @@ export function SettingsPanel({
               <details className="about-details">
                 <summary>隐私声明</summary>
                 <ul>
-                  <li>所有识别均在本机完成，不上传图片、文档、视频、截图或识别结果，也不含任何统计埋点。</li>
+                  <li>所有识别均在本机完成，不上传图片、文档、视频、截图或识别结果，也不含任何统计埋点、不申请任何账号。</li>
                   <li>
-                    唯一的联网行为是：在设置中手动点击「下载高精度模型」时，从 hf-mirror 镜像下载模型文件；以及你主动点击邮箱地址时系统弹出邮件客户端。除此之外不会发起任何网络请求。
+                    联网行为只有三类，且都由你主动触发：①「下载高精度模型」；②「一键下载」ffmpeg / Ghostscript；③ 点击邮箱地址。前三者下载前会对候选源做小样本测速（约 256 KB）再连最快的源，候选源包含 hf-mirror 与 ghfast、gh-proxy、ghproxy.net 等公共 GitHub 镜像——这些镜像只能看到被请求的文件地址，看不到你的任何识别内容。
                   </li>
-                  <li>配置与可选模型保存在上方「数据目录」中，卸载或直接删除该目录即可清除全部本地数据；程序不安装后台服务，不留驻进程。</li>
-                  <li>剪贴板仅在点击「复制」时写入；不读取剪贴板内容，只有你主动触发框选/全屏截屏时才会截取屏幕。</li>
                   <li>
-                    第三方组件：ONNX Runtime（MIT）、pdfium（BSD-3-Clause）、RapidOCR 模型（Apache-2.0）、rxing（Apache-2.0）、Tauri（MIT/Apache-2.0）、Ghostscript（AGPL，仅在你自己安装并主动识别 PS 时被调用）。
+                    配置、可选模型、已下载的组件保存在上方「数据目录」（models/、components/），删除该目录即可清除全部本地数据；程序不安装后台服务，不留驻进程。
                   </li>
+                  <li>
+                    剪贴板仅在点击「复制」时写入，不读取剪贴板内容；只有你主动触发框选/全屏截屏时才会截屏，画面仅用于当次识别。
+                  </li>
+                  <li>
+                    Ghostscript 的一键安装会请求管理员权限（Windows UAC 弹窗），由系统与 Ghostscript 官方安装器完成，本程序自身不提权、不修改系统设置。
+                  </li>
+                </ul>
+              </details>
+
+              <details className="about-details">
+                <summary>开源引用与许可证</summary>
+                <ul>
+                  <li>Tauri 2（MIT / Apache-2.0）、Rust 生态 crates（多为 MIT / Apache-2.0）</li>
+                  <li>ONNX Runtime（MIT）— 本地推理运行时</li>
+                  <li>RapidOCR PP-OCRv4 模型（Apache-2.0）— 检测 / 识别 / 方向分类模型</li>
+                  <li>pdfium（BSD-3-Clause）— PDF 渲染；pdfium-render（MIT）为 Rust 绑定</li>
+                  <li>rxing / ZXing（Apache-2.0）— 条码与二维码识别</li>
+                  <li>image、zip、quick-xml、xcap、base64、serde、anyhow 等（MIT / Apache-2.0）</li>
+                  <li>
+                    Ghostscript（AGPL-3.0）与 FFmpeg（LGPL / GPL，取决于发行版）：<b>不随本程序分发</b>，仅在你自行下载或安装后被调用处理 PS/EPS 与视频，相应许可与合规义务由所用发行版决定。
+                  </li>
+                  <li>安装包使用 NSIS 打包（zlib / libpng 许可）。</li>
                 </ul>
               </details>
 
               <details className="about-details">
                 <summary>未成年人保护</summary>
                 <ul>
-                  <li>本软件是离线生产力工具，不含社交、支付、广告、内容推荐或账号体系，不收集任何个人信息（包括未成年人的个人信息）。</li>
+                  <li>本软件为离线生产力工具，不含社交、支付、广告、内容推荐或账号体系，不收集任何个人信息（包括未成年人的个人信息）。</li>
                   <li>未成年人应在监护人指导下使用；识别内容的来源合法性、版权与适当性由使用者及其监护人负责。</li>
                   <li>请勿使用本工具处理违法、侵权或不宜接触的内容；监护人应合理设置使用时间与使用场景。</li>
                   <li>若监护人认为未成年人通过邮件等方式向作者提供了个人信息，可联系 cnzyan@qq.com 要求删除，作者将在核实后及时处理。</li>
                 </ul>
               </details>
+
             </div>
           </section>
 
