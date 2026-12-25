@@ -1,0 +1,4 @@
+# 该目录存放可直接分发的程序（cr-ocr.exe + models/ + pdfium.dll + onnxruntime.dll），
+# 由 `npx tauri build --no-bundle` 的产物复制而来，属于构建输出，不纳入版本库。
+*
+!.gitignore

@@ -1,0 +1,588 @@
+pub mod formats;
+pub mod model;
+pub mod ocr;
+pub mod paths;
+mod jobs;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+use crate::jobs::AppState;
+use crate::model::{CaptureData, EnvInfo, Rect, Settings, TaskInfo, TaskKind, TaskStatus};
+
+type SharedState = Arc<AppState>;
+
+fn err_str(e: anyhow::Error) -> String {
+    format!("{e:#}")
+}
+
+// ---------------- 基础环境 ----------------
+
+#[tauri::command]
+fn app_env(state: State<'_, SharedState>) -> EnvInfo {
+    let settings = state.settings_snapshot();
+    EnvInfo {
+        models: paths::models_dir().join("ch_PP-OCRv4_det_infer.onnx").is_file()
+            && paths::models_dir().join("ch_PP-OCRv4_rec_infer.onnx").is_file(),
+        onnx: paths::resources_dir().join("onnxruntime.dll").is_file()
+            || std::env::var_os("ORT_DYLIB_PATH").is_some(),
+        pdfium: paths::resources_dir().join("pdfium.dll").is_file(),
+        ffmpeg: formats::video::ffmpeg_available(&settings.ffmpeg_path),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        data_dir: state.data_dir.to_string_lossy().to_string(),
+    }
+}
+
+// ---------------- 任务管理 ----------------
+
+#[tauri::command]
+fn get_tasks(state: State<'_, SharedState>) -> Vec<TaskInfo> {
+    state.tasks.lock().map(|t| t.clone()).unwrap_or_default()
+}
+
+/// 把路径（文件或文件夹）展开成任务，供命令与命令行启动共用
+fn collect_tasks(state: &AppState, paths: &[String]) -> Vec<TaskInfo> {
+    let mut added = Vec::new();
+    let mut seen: Vec<String> = state
+        .tasks
+        .lock()
+        .map(|t| t.iter().map(|x| x.path.clone()).collect())
+        .unwrap_or_default();
+
+    for file in expand_inputs(paths) {
+        let path_str = file.to_string_lossy().to_string();
+        if seen.iter().any(|p| p == &path_str) {
+            continue;
+        }
+        let Some(kind) = TaskKind::from_path(&file) else { continue };
+        let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+        let name = file
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| path_str.clone());
+        let task = TaskInfo {
+            id: jobs::new_id(),
+            name,
+            path: path_str.clone(),
+            kind,
+            size,
+            status: TaskStatus::Pending,
+            progress: 0.0,
+            stage: "排队中".to_string(),
+            message: None,
+            result: None,
+            created_at: jobs::now_ms(),
+        };
+        seen.push(path_str);
+        added.push(task);
+    }
+
+    if !added.is_empty() {
+        if let Ok(mut tasks) = state.tasks.lock() {
+            tasks.extend(added.iter().cloned());
+        }
+    }
+    added
+}
+
+#[tauri::command]
+fn add_paths(app: AppHandle, state: State<'_, SharedState>, paths: Vec<String>) -> Result<Vec<TaskInfo>, String> {
+    let added = collect_tasks(&state, &paths);
+    if !added.is_empty() {
+        let _ = app.emit("task-list", added.clone());
+    }
+    Ok(added)
+}
+
+fn expand_inputs(paths: &[String]) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut stack: Vec<(PathBuf, usize)> = paths.iter().map(|p| (PathBuf::from(p), 0usize)).collect();
+
+    while let Some((path, depth)) = stack.pop() {
+        if out.len() > 5000 {
+            break;
+        }
+        if path.is_file() {
+            out.push(path);
+            continue;
+        }
+        if !path.is_dir() || depth > 6 {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&path) else { continue };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || name == "node_modules" {
+                continue;
+            }
+            if p.is_dir() {
+                stack.push((p, depth + 1));
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    out.retain(|p| TaskKind::from_path(p).is_some());
+    out.sort();
+    out
+}
+
+#[tauri::command]
+fn remove_task(app: AppHandle, state: State<'_, SharedState>, id: String) {
+    jobs::cancel(&state, &id);
+    if let Ok(mut tasks) = state.tasks.lock() {
+        tasks.retain(|t| t.id != id);
+    }
+    if let Ok(mut imgs) = state.pending_images.lock() {
+        imgs.remove(&id);
+    }
+    let tasks = state.tasks.lock().map(|t| t.clone()).unwrap_or_default();
+    let _ = app.emit("task-list", tasks);
+}
+
+#[tauri::command]
+fn clear_tasks(app: AppHandle, state: State<'_, SharedState>) {
+    if let Ok(tasks) = state.tasks.lock() {
+        for task in tasks.iter() {
+            jobs::cancel(&state, &task.id);
+        }
+    }
+    if let Ok(mut tasks) = state.tasks.lock() {
+        tasks.clear();
+    }
+    let _ = app.emit("task-list", Vec::<TaskInfo>::new());
+}
+
+#[tauri::command]
+fn remove_finished(app: AppHandle, state: State<'_, SharedState>) {
+    if let Ok(mut tasks) = state.tasks.lock() {
+        tasks.retain(|t| t.status == TaskStatus::Pending || t.status == TaskStatus::Running);
+    }
+    let tasks = state.tasks.lock().map(|t| t.clone()).unwrap_or_default();
+    let _ = app.emit("task-list", tasks);
+}
+
+#[tauri::command]
+fn start_tasks(state: State<'_, SharedState>, ids: Option<Vec<String>>) {
+    let target: Vec<String> = match ids {
+        Some(ids) => ids,
+        None => state
+            .tasks
+            .lock()
+            .map(|tasks| {
+                tasks
+                    .iter()
+                    .filter(|t| t.status == TaskStatus::Pending || t.status == TaskStatus::Failed)
+                    .map(|t| t.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
+    if let Ok(mut tasks) = state.tasks.lock() {
+        for task in tasks.iter_mut() {
+            if target.contains(&task.id) {
+                task.progress = 0.0;
+                task.stage = "排队中".to_string();
+                task.message = None;
+            }
+        }
+    }
+    jobs::enqueue(&state, target);
+}
+
+#[tauri::command]
+fn cancel_task(app: AppHandle, state: State<'_, SharedState>, id: String) {
+    jobs::cancel(&state, &id);
+    if let Ok(tasks) = state.tasks.lock() {
+        if let Some(task) = tasks.iter().find(|t| t.id == id) {
+            let _ = app.emit("task-update", task.clone());
+        }
+    }
+}
+
+#[tauri::command]
+fn cancel_all(app: AppHandle, state: State<'_, SharedState>) {
+    if let Ok(tasks) = state.tasks.lock() {
+        for task in tasks.iter() {
+            jobs::cancel(&state, &task.id);
+            if task.status == TaskStatus::Running {
+                let _ = app.emit("task-update", task.clone());
+            }
+        }
+    }
+}
+
+// ---------------- 设置 ----------------
+
+#[tauri::command]
+fn get_settings(state: State<'_, SharedState>) -> Settings {
+    state.settings_snapshot()
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, state: State<'_, SharedState>, settings: Settings) -> Result<Settings, String> {
+    jobs::save_settings(&state.config_path, &settings).map_err(err_str)?;
+    if let Ok(mut guard) = state.settings.lock() {
+        *guard = settings.clone();
+    }
+    state.reset_engine();
+    let _ = app.emit("settings-changed", settings.clone());
+    Ok(settings)
+}
+
+// ---------------- 导出 ----------------
+
+#[tauri::command]
+fn export_task(state: State<'_, SharedState>, id: String, format: String, target: Option<String>) -> Result<String, String> {
+    jobs::export_task(&state, &id, &format, target).map_err(err_str)
+}
+
+#[tauri::command]
+fn export_all(state: State<'_, SharedState>, format: String, target: Option<String>) -> Result<String, String> {
+    jobs::export_all(&state, &format, target).map_err(err_str)
+}
+
+// ---------------- 截屏 ----------------
+
+/// 截屏在后台线程完成，避免阻塞界面；完成后在主线程创建遮罩窗口
+fn start_region_capture(app: &AppHandle) -> anyhow::Result<()> {
+    if app.get_webview_window("capture").is_some() {
+        return Ok(());
+    }
+    {
+        // 已有待用的截屏数据说明上一轮还没结束，直接忽略
+        let state = app.state::<SharedState>();
+        if let Ok(slot) = state.capture.lock() {
+            if slot.is_some() {
+                return Ok(());
+            }
+        }
+        // 清空上一次的预览，避免闪回旧画面
+        {
+            let mut slot = state.capture_preview.lock().unwrap_or_else(|e| e.into_inner());
+            *slot = None;
+        }
+    }
+
+
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let cursor = app.cursor_position().ok().map(|p| (p.x as i32, p.y as i32));
+        let capture = formats::screen::capture_monitor_at(cursor).and_then(|shot| {
+            let preview = formats::rgba_preview_data_url(&shot.image, 88)
+                .ok_or_else(|| anyhow::anyhow!("截屏编码失败"))?;
+            Ok((shot, preview))
+        });
+
+        let app2 = app.clone();
+        let _ = app.run_on_main_thread(move || match capture {
+            Ok((shot, preview)) => {
+                if let Err(e) = show_capture_window(&app2, shot, preview) {
+                    let _ = app2.emit("capture-error", format!("打开截屏窗口失败: {e:#}"));
+                }
+            }
+            Err(e) => {
+                let state = app2.state::<SharedState>();
+                if let Ok(mut slot) = state.capture.lock() {
+                    *slot = None;
+                }
+                let _ = app2.emit("capture-error", format!("{e:#}"));
+            }
+        });
+    });
+    Ok(())
+}
+
+fn show_capture_window(
+    app: &AppHandle,
+    shot: formats::screen::MonitorShot,
+    preview: String,
+) -> anyhow::Result<()> {
+    if let Some(existing) = app.get_webview_window("capture") {
+        let _ = existing.close();
+    }
+
+    let scale = if shot.scale > 0.1 { shot.scale } else { 1.0 };
+    let logical_w = (shot.width as f32 / scale).round().max(1.0);
+    let logical_h = (shot.height as f32 / scale).round().max(1.0);
+    let logical_x = shot.x as f64 / scale as f64;
+    let logical_y = shot.y as f64 / scale as f64;
+
+    let window = WebviewWindowBuilder::new(app, "capture", WebviewUrl::App("index.html#/capture".into()))
+        .title("选择识别区域")
+        .decorations(false)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focused(true)
+        .position(logical_x, logical_y)
+        .inner_size(logical_w as f64, logical_h as f64)
+        .build()?;
+
+    // 物理像素再校正一次，保证高 DPI 下正好覆盖整块屏幕
+    let _ = window.set_position(tauri::PhysicalPosition::new(shot.x, shot.y));
+    let _ = window.set_size(tauri::PhysicalSize::new(shot.width, shot.height));
+    let _ = window.set_focus();
+
+    let state = app.state::<SharedState>();
+    if let Ok(mut slot) = state.capture.lock() {
+        *slot = Some(shot);
+    }
+    if let Ok(mut slot) = state.capture_preview.lock() {
+        *slot = Some(preview);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn capture_region(app: AppHandle) -> Result<(), String> {
+    start_region_capture(&app).map_err(err_str)
+}
+
+#[tauri::command]
+fn capture_data(state: State<'_, SharedState>) -> Result<CaptureData, String> {
+    let preview = state
+        .capture_preview
+        .lock()
+        .map_err(|_| "截屏数据锁定失败".to_string())?
+        .clone()
+        .ok_or("没有可用的截屏数据")?;
+    let guard = state.capture.lock().map_err(|_| "截屏数据锁定失败".to_string())?;
+    let shot = guard.as_ref().ok_or("没有可用的截屏数据")?;
+
+    let logical_w = (shot.width as f32 / shot.scale).round() as u32;
+    let logical_h = (shot.height as f32 / shot.scale).round() as u32;
+
+    Ok(CaptureData {
+        image: preview,
+        width: shot.image.width(),
+        height: shot.image.height(),
+        logical_width: logical_w.max(1),
+        logical_height: logical_h.max(1),
+        monitor_x: shot.x,
+        monitor_y: shot.y,
+    })
+}
+
+#[tauri::command]
+fn cancel_capture(app: AppHandle, state: State<'_, SharedState>) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("capture") {
+        let _ = window.close();
+    }
+    if let Ok(mut slot) = state.capture.lock() {
+        *slot = None;
+    }
+    if let Ok(mut slot) = state.capture_preview.lock() {
+        *slot = None;
+    }
+    Ok(())
+}
+
+fn create_capture_task(app: &AppHandle, image: image::RgbImage, name: String) -> anyhow::Result<TaskInfo> {
+    let state = app.state::<SharedState>();
+    let id = jobs::new_id();
+    let task = TaskInfo {
+        id: id.clone(),
+        name,
+        path: String::new(),
+        kind: TaskKind::Capture,
+        size: 0,
+        status: TaskStatus::Pending,
+        progress: 0.0,
+        stage: "排队中".to_string(),
+        message: None,
+        result: None,
+        created_at: jobs::now_ms(),
+    };
+    if let Ok(mut imgs) = state.pending_images.lock() {
+        imgs.insert(id.clone(), image);
+    }
+    let snapshot = {
+        let mut tasks = state.tasks.lock().map_err(|_| anyhow::anyhow!("任务状态锁定失败"))?;
+        tasks.push(task.clone());
+        tasks.clone()
+    };
+    let _ = app.emit("task-list", snapshot);
+    jobs::enqueue(&state, vec![id]);
+    Ok(task)
+}
+
+#[tauri::command]
+fn finish_capture(app: AppHandle, state: State<'_, SharedState>, rect: Option<Rect>) -> Result<TaskInfo, String> {
+    let shot = {
+        let mut guard = state.capture.lock().map_err(|_| "截屏数据锁定失败".to_string())?;
+        guard.take().ok_or("没有可用的截屏数据")?
+    };
+    let cropped = match rect {
+        Some(r) => formats::screen::crop(&shot.image, r.x, r.y, r.width, r.height).map_err(err_str)?,
+        None => shot.image.clone(),
+    };
+    let rgb = formats::rgba_to_rgb(&cropped);
+    let name = format!("截屏 {}", clock_now());
+    // 先建任务再关窗口，避免前端 invoke 因窗口销毁被中断
+    let task = create_capture_task(&app, rgb, name).map_err(err_str)?;
+    if let Ok(mut slot) = state.capture_preview.lock() {
+        *slot = None;
+    }
+    if let Some(window) = app.get_webview_window("capture") {
+        let _ = window.close();
+    }
+    Ok(task)
+}
+
+#[tauri::command]
+fn capture_fullscreen(app: AppHandle) -> Result<TaskInfo, String> {
+    let cursor = app.cursor_position().ok().map(|p| (p.x as i32, p.y as i32));
+    let shot = formats::screen::capture_monitor_at(cursor).map_err(err_str)?;
+    let rgb = formats::rgba_to_rgb(&shot.image);
+    let name = format!("全屏 {}", clock_now());
+    create_capture_task(&app, rgb, name).map_err(err_str)
+}
+
+fn clock_now() -> String {
+    let secs = jobs::now_ms() / 1000;
+    let (h, m, s) = ((secs / 3600) % 24, (secs / 60) % 60, secs % 60);
+    format!("{:02}:{:02}:{:02}", (h + 8) % 24, m, s)
+}
+
+// ---------------- 全局快捷键 ----------------
+
+#[tauri::command]
+fn apply_hotkeys(app: AppHandle, state: State<'_, SharedState>) -> Vec<String> {
+    let settings = state.settings_snapshot();
+    register_hotkeys(&app, &settings)
+}
+
+fn register_hotkeys(app: &AppHandle, settings: &Settings) -> Vec<String> {
+    let manager = app.global_shortcut();
+    let _ = manager.unregister_all();
+    let mut warnings = Vec::new();
+    let shortcuts = [
+        ("框选截屏", settings.hotkey_capture.trim().to_string()),
+        ("全屏识别", settings.hotkey_fullscreen.trim().to_string()),
+    ];
+    for (label, shortcut) in shortcuts {
+        if shortcut.is_empty() {
+            continue;
+        }
+        if let Err(e) = manager.register(shortcut.as_str()) {
+            warnings.push(format!("{label} 快捷键 {shortcut} 注册失败: {e}"));
+        }
+    }
+    warnings
+}
+
+fn handle_hotkey(app: &AppHandle, shortcut: &str) {
+    let state = app.state::<SharedState>();
+    let settings = state.settings_snapshot();
+    let pressed = shortcut.to_ascii_lowercase();
+    if pressed == settings.hotkey_capture.trim().to_ascii_lowercase() {
+        if let Err(e) = start_region_capture(app) {
+            eprintln!("截图失败: {e:#}");
+        }
+    } else if pressed == settings.hotkey_fullscreen.trim().to_ascii_lowercase() {
+        let cursor = app.cursor_position().ok().map(|p| (p.x as i32, p.y as i32));
+        match formats::screen::capture_monitor_at(cursor) {
+            Ok(shot) => {
+                let rgb = formats::rgba_to_rgb(&shot.image);
+                let name = format!("全屏 {}", clock_now());
+                if let Err(e) = create_capture_task(app, rgb, name) {
+                    eprintln!("全屏识别失败: {e:#}");
+                }
+            }
+            Err(e) => eprintln!("截屏失败: {e:#}"),
+        }
+    }
+}
+
+// ---------------- 入口 ----------------
+
+fn resolve_resources(app: &AppHandle) -> PathBuf {
+    if let Ok(dir) = app.path().resource_dir() {
+        if dir.join("models").join("ch_PP-OCRv4_rec_infer.onnx").is_file() {
+            return dir;
+        }
+        if dir.join("resources").join("models").is_dir() {
+            return dir.join("resources");
+        }
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources")
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        handle_hotkey(app, &shortcut.to_string());
+                    }
+                })
+                .build(),
+        )
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let resources = resolve_resources(&handle);
+            paths::init(resources);
+
+            let data_dir = handle
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| Path::new(".").to_path_buf());
+            std::fs::create_dir_all(&data_dir).ok();
+
+            let state = AppState::new(data_dir);
+            app.manage(Arc::clone(&state));
+            jobs::spawn_worker(handle.clone(), Arc::clone(&state));
+
+            let settings = state.settings_snapshot();
+            for warning in register_hotkeys(&handle, &settings) {
+                eprintln!("{warning}");
+            }
+
+            // 命令行 / 文件关联启动：直接加入队列并开始识别
+            let args: Vec<String> = std::env::args()
+                .skip(1)
+                .filter(|a| !a.starts_with('-'))
+                .collect();
+            if !args.is_empty() {
+                let added = collect_tasks(&state, &args);
+                if !added.is_empty() {
+                    let ids: Vec<String> = added.iter().map(|t| t.id.clone()).collect();
+                    let _ = handle.emit("task-list", state.tasks.lock().map(|t| t.clone()).unwrap_or_default());
+                    jobs::enqueue(&state, ids);
+                }
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            app_env,
+            get_tasks,
+            add_paths,
+            remove_task,
+            clear_tasks,
+            remove_finished,
+            start_tasks,
+            cancel_task,
+            cancel_all,
+            get_settings,
+            save_settings,
+            export_task,
+            export_all,
+            capture_region,
+            capture_data,
+            finish_capture,
+            cancel_capture,
+            capture_fullscreen,
+            apply_hotkeys,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running CrOCR");
+}

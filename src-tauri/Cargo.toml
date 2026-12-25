@@ -1,0 +1,52 @@
+[package]
+name = "cr-ocr"
+version = "0.1.0"
+description = "本地离线 OCR 工具 (Tauri + RapidOCR)"
+authors = ["cr-ocr"]
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "cr_ocr_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+# 生产构建时启用，内嵌前端资源
+default = []
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-global-shortcut = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+once_cell = "1"
+image = { version = "0.25", default-features = false, features = [
+  "png",
+  "jpeg",
+  "webp",
+  "bmp",
+  "gif",
+  "tiff",
+] }
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-31"] }
+pdfium-render = "0.9"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+quick-xml = "0.37"
+base64 = "0.22"
+xcap = "0.11"
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+[profile.release]
+codegen-units = 4
+lto = "thin"
+opt-level = 2
+panic = "abort"

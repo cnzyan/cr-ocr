@@ -1,0 +1,15 @@
+# 国内网络下 crates.io 直连较慢，默认走中科大镜像。
+# 如需直连官方源，删除 [source] 段即可。
+[net]
+retry = 12
+
+[http]
+timeout = 180
+multiplexing = false
+low-speed-limit = 0
+
+[source.crates-io]
+replace-with = "ustc"
+
+[source.ustc]
+registry = "sparse+https://mirrors.ustc.edu.cn/crates.io-index/"

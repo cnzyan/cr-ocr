@@ -1,0 +1,34 @@
+# ---- 依赖与前端构建 ----
+node_modules/
+dist/
+dist-ssr/
+.vite/
+*.local
+
+# ---- Rust / Tauri 构建输出 ----
+src-tauri/target/
+src-tauri/gen/schemas/
+.cargo-home/
+src-tauri/.cargo-home/
+src-tauri/tests/
+# ---- 运行时二进制资源（npm run assets 获取）----
+src-tauri/resources/models/*.onnx
+src-tauri/resources/pdfium.dll
+src-tauri/resources/onnxruntime.dll
+
+# ---- 分发目录（由构建产生，仅保留 .gitignore）----
+release/*
+!release/.gitignore
+
+# ---- 日志与临时文件 ----
+*.log
+*.tmp
+tmp/
+
+# ---- 编辑器 / 系统 ----
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
