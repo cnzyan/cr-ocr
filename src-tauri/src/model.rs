@@ -10,6 +10,7 @@ pub enum TaskKind {
     Image,
     Pdf,
     Ofd,
+    Doc,
     Video,
     Capture,
 }
@@ -20,6 +21,7 @@ impl TaskKind {
             TaskKind::Image => "image",
             TaskKind::Pdf => "pdf",
             TaskKind::Ofd => "ofd",
+            TaskKind::Doc => "doc",
             TaskKind::Video => "video",
             TaskKind::Capture => "capture",
         }
@@ -33,6 +35,9 @@ impl TaskKind {
             }
             "pdf" => Some(TaskKind::Pdf),
             "ofd" => Some(TaskKind::Ofd),
+            "cbz" | "epub" | "fb2" | "xps" | "oxps" | "mobi" | "azw" | "azw3" | "ps" | "eps" => {
+                Some(TaskKind::Doc)
+            }
             "mp4" | "mov" | "mkv" | "avi" | "webm" | "flv" | "wmv" | "m4v" | "ts" | "mpg"
             | "mpeg" => Some(TaskKind::Video),
             _ => None,
@@ -60,6 +65,10 @@ pub struct OcrUnit {
     pub elapsed_ms: u64,
     pub lines: Vec<TextLine>,
     pub preview: Option<String>,
+    /// 按原图版式还原的文本（缩进/多列/段落）
+    pub layout_text: String,
+    /// 该图/页/帧中的条码结果
+    pub barcodes: Vec<crate::barcode::BarcodeHit>,
 }
 
 #[derive(Clone, Debug, Serialize, Default)]
@@ -114,7 +123,7 @@ pub struct TaskInfo {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub text_score: f32,
     pub use_cls: bool,
@@ -130,10 +139,20 @@ pub struct Settings {
     pub video_dedupe_threshold: u32,
     pub video_max_frames: u32,
     pub ffmpeg_path: String,
+    /// Ghostscript 路径（PS/EPS 渲染用，留空自动探测）
+    pub ghostscript_path: String,
     pub hotkey_capture: String,
     pub hotkey_fullscreen: String,
     pub output_format: String,
     pub save_dir: String,
+    /// 模型档案: mobile | server | custom
+    pub model_profile: String,
+    /// 自定义模型目录（profile = custom 时生效）
+    pub custom_model_dir: String,
+    /// 界面主题: dark | light | system
+    pub theme: String,
+    /// 是否同时识别条码/二维码
+    pub enable_barcodes: bool,
 }
 
 impl Default for Settings {
@@ -153,10 +172,15 @@ impl Default for Settings {
             video_dedupe_threshold: 6,
             video_max_frames: 900,
             ffmpeg_path: String::new(),
+            ghostscript_path: String::new(),
             hotkey_capture: "Alt+Shift+A".to_string(),
             hotkey_fullscreen: "Alt+Shift+Q".to_string(),
             output_format: "txt".to_string(),
             save_dir: String::new(),
+            model_profile: "mobile".to_string(),
+            custom_model_dir: String::new(),
+            theme: "dark".to_string(),
+            enable_barcodes: true,
         }
     }
 }
@@ -181,6 +205,7 @@ pub struct EnvInfo {
     pub models: bool,
     pub onnx: bool,
     pub pdfium: bool,
+    pub ghostscript: Option<String>,
     pub ffmpeg: Option<String>,
     pub version: String,
     pub data_dir: String,

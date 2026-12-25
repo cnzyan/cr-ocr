@@ -4,6 +4,7 @@ pub mod ctc;
 pub mod db;
 pub mod engine;
 pub mod geometry;
+pub mod layout;
 pub mod imageops;
 
 pub use engine::{create_engine, shared_environment, OcrConfig, OcrEngine, TextLine};

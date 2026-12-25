@@ -1,4 +1,4 @@
-export type TaskKind = "image" | "pdf" | "ofd" | "video" | "capture";
+export type TaskKind = "image" | "pdf" | "ofd" | "doc" | "video" | "capture";
 
 export type TaskStatus = "pending" | "running" | "done" | "failed" | "canceled";
 
@@ -6,6 +6,12 @@ export interface TextLine {
   text: string;
   score: number;
   /** 8 个数字: 左上, 右上, 右下, 左下 (单元内像素坐标) */
+  polygon: number[];
+}
+
+export interface BarcodeHit {
+  format: string;
+  text: string;
   polygon: number[];
 }
 
@@ -17,6 +23,9 @@ export interface OcrUnit {
   elapsedMs: number;
   lines: TextLine[];
   preview: string | null;
+  /** 按原图版式还原的文本 */
+  layoutText: string;
+  barcodes: BarcodeHit[];
 }
 
 export interface TaskResult {
@@ -45,9 +54,29 @@ export interface EnvInfo {
   models: boolean;
   onnx: boolean;
   pdfium: boolean;
+  ghostscript: string | null;
   ffmpeg: string | null;
   version: string;
   dataDir: string;
+}
+
+export type ThemeMode = "dark" | "light" | "system";
+
+export interface ModelProfile {
+  id: string;
+  name: string;
+  dir: string;
+  available: boolean;
+  sizeMb: number;
+  note: string;
+  builtin: boolean;
+}
+
+export interface ModelDownloadEvent {
+  profile: string;
+  progress: number;
+  message: string;
+  state: "downloading" | "done" | "error";
 }
 
 export interface Settings {
@@ -65,10 +94,15 @@ export interface Settings {
   videoDedupeThreshold: number;
   videoMaxFrames: number;
   ffmpegPath: string;
+  ghostscriptPath: string;
   hotkeyCapture: string;
   hotkeyFullscreen: string;
   outputFormat: string;
   saveDir: string;
+  enableBarcodes: boolean;
+  modelProfile: string;
+  customModelDir: string;
+  theme: ThemeMode;
 }
 
 export interface CaptureData {
@@ -92,6 +126,7 @@ export const KIND_LABEL: Record<TaskKind, string> = {
   image: "图片",
   pdf: "PDF",
   ofd: "OFD",
+  doc: "文档",
   video: "视频",
   capture: "截屏",
 };

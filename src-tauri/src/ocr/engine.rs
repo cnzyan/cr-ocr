@@ -86,13 +86,13 @@ pub fn create_engine(model_dir: &Path, cfg: OcrConfig) -> Result<OcrEngine> {
 
 impl OcrEngine {
     pub fn new(env: &Environment, model_dir: &Path, cfg: OcrConfig) -> Result<Self> {
-        let det_path = model_dir.join("ch_PP-OCRv4_det_infer.onnx");
-        let rec_path = model_dir.join("ch_PP-OCRv4_rec_infer.onnx");
-        let cls_path = model_dir.join("ch_ppocr_mobile_v2.0_cls_infer.onnx");
+        let det_path = model_dir.join("det.onnx");
+        let rec_path = model_dir.join("rec.onnx");
+        let cls_path = model_dir.join("cls.onnx");
 
         if !det_path.exists() || !rec_path.exists() {
             return Err(anyhow!(
-                "缺少 OCR 模型，请确认 resources/models 目录完整: {}",
+                "缺少 OCR 模型（det.onnx / rec.onnx），请确认目录完整: {}",
                 model_dir.display()
             ));
         }

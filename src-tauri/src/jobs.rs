@@ -149,10 +149,12 @@ fn process_task(app: &AppHandle, state: &Arc<AppState>, id: &str) {
     let result = (|| -> Result<TaskResult> {
         let mut engine_guard = state.engine.lock().map_err(|_| anyhow!("引擎状态锁定失败"))?;
         if engine_guard.is_none() {
-            *engine_guard = Some(crate::ocr::create_engine(
-                &crate::paths::models_dir(),
-                settings.ocr_config(),
-            )?);
+            let model_dir = crate::models::resolve_dir(
+                &state.data_dir,
+                &settings.model_profile,
+                &settings.custom_model_dir,
+            );
+            *engine_guard = Some(crate::ocr::create_engine(&model_dir, settings.ocr_config())?);
         }
         let engine = engine_guard.as_mut().unwrap();
 
@@ -177,6 +179,7 @@ fn process_task(app: &AppHandle, state: &Arc<AppState>, id: &str) {
             TaskKind::Image => formats::image::run(&mut ctx, Path::new(&path)),
             TaskKind::Pdf => formats::pdf::run(&mut ctx, Path::new(&path)),
             TaskKind::Ofd => formats::ofd::run(&mut ctx, Path::new(&path)),
+            TaskKind::Doc => formats::docs::run(&mut ctx, Path::new(&path)),
             TaskKind::Video => formats::video::run(&mut ctx, Path::new(&path)),
             TaskKind::Capture => {
                 let image = state
@@ -276,7 +279,13 @@ pub fn cancel(state: &AppState, id: &str) {
 
 // ---------------- 导出 ----------------
 
-pub fn export_task(state: &AppState, id: &str, format: &str, target: Option<String>) -> Result<String> {
+pub fn export_task(
+    state: &AppState,
+    id: &str,
+    format: &str,
+    target: Option<String>,
+    layout_units: &[u32],
+) -> Result<String> {
     let task = {
         let tasks = state.tasks.lock().map_err(|_| anyhow!("任务状态锁定失败"))?;
         tasks
@@ -286,7 +295,7 @@ pub fn export_task(state: &AppState, id: &str, format: &str, target: Option<Stri
             .ok_or_else(|| anyhow!("任务不存在"))?
     };
     let result = task.result.as_ref().ok_or_else(|| anyhow!("该任务还没有识别结果"))?;
-    let content = render(task.name.as_str(), result, format);
+    let content = render(task.name.as_str(), result, format, layout_units);
 
     let settings = state.settings_snapshot();
     let dir = if let Some(target) = target {
@@ -380,7 +389,16 @@ fn normalize_format(format: &str) -> &'static str {
     }
 }
 
-fn render(name: &str, result: &TaskResult, format: &str) -> String {
+/// 单个单元的输出文本：按前端选择决定是否使用版式还原
+fn unit_text(unit: &OcrUnit, layout_units: &[u32]) -> String {
+    if layout_units.contains(&unit.index) && !unit.layout_text.is_empty() {
+        unit.layout_text.clone()
+    } else {
+        unit.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n")
+    }
+}
+
+fn render(name: &str, result: &TaskResult, format: &str, layout_units: &[u32]) -> String {
     match normalize_format(format) {
         "json" => serde_json::to_string_pretty(&serde_json::json!({
             "file": name,
@@ -397,15 +415,43 @@ fn render(name: &str, result: &TaskResult, format: &str) -> String {
                 if result.units.len() > 1 {
                     out.push_str(&format!("## {}\n\n", unit.label));
                 }
-                for line in &unit.lines {
-                    out.push_str(&line.text);
+                out.push_str(&unit_text(unit, layout_units));
+                out.push('\n');
+                if !unit.barcodes.is_empty() {
                     out.push('\n');
+                    for b in &unit.barcodes {
+                        out.push_str(&format!("> 条码 [{}] {}\n", b.format, b.text));
+                    }
                 }
                 out.push('\n');
             }
             out
         }
-        _ => result.text.clone(),
+        _ => {
+            if result.units.is_empty() {
+                result.text.clone()
+            } else if result.units.len() == 1 {
+                let unit = &result.units[0];
+                let mut text = unit_text(unit, layout_units);
+                for b in &unit.barcodes {
+                    text.push_str(&format!("\n[{}] {}", b.format, b.text));
+                }
+                text
+            } else {
+                result
+                    .units
+                    .iter()
+                    .map(|u| {
+                        let mut text = format!("【{}】\n{}", u.label, unit_text(u, layout_units));
+                        for b in &u.barcodes {
+                            text.push_str(&format!("\n[{}] {}", b.format, b.text));
+                        }
+                        text
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            }
+        }
     }
 }
 

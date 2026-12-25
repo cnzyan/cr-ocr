@@ -80,6 +80,8 @@ pub fn run(ctx: &mut RunCtx, path: &Path) -> Result<TaskResult> {
                     .collect();
                 if !lines.is_empty() {
                     let (w, h) = page_size(&page);
+                    let layout_text =
+                        lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
                     units.push(OcrUnit {
                         index: step as u32,
                         label,
@@ -88,6 +90,8 @@ pub fn run(ctx: &mut RunCtx, path: &Path) -> Result<TaskResult> {
                         elapsed_ms: 0,
                         lines,
                         preview: None,
+                        layout_text,
+                        barcodes: Vec::new(),
                     });
                     continue;
                 }

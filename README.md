@@ -7,10 +7,14 @@
 - **图片 OCR**：png / jpg / webp / bmp / tif / gif，单张或整批
 - **PDF OCR**：pdfium 逐页渲染后识别，支持页码范围；可切换为直接提取文本层（电子版 PDF 更快）
 - **OFD OCR**：解析 GB/T 33190 版式文档，优先取 `TextCode` 文本对象；扫描件自动回退到包内图片的 OCR
+- **电子书 / 其他文档**：EPUB、MOBI/AZW3、FB2、CBZ（漫画包）、XPS/OXPS、PS/EPS
+- **条码 / 二维码**：QR、Aztec、DataMatrix、PDF417、Code39/93/128、Codabar、ITF、EAN-8/13、UPC-A/E、DataBar；可关闭
 - **鼠标截屏 OCR**：拖拽框选任意区域，`Alt+Shift+A`
 - **按键截屏 OCR**：全局快捷键整屏识别，`Alt+Shift+Q`（快捷键可改）
 - **视频逐帧 OCR**：ffmpeg 流式抽帧 + 差值哈希（dHash）去近似帧，只识别画面变化的帧
 - **批量**：拖入文件或整个文件夹，任务队列顺序执行，可取消、可导出
+- **主题**：暗色 / 亮色 / 跟随系统，右上角一键切换
+- **模型可选**：内置 PP-OCRv4 轻量版；可一键下载 PP-OCRv4 服务器版（约 200 MB，支持断点续传），或指定自定义模型目录
 
 ## 技术实现
 
@@ -24,6 +28,19 @@
 | PDF | `pdfium-render`（动态加载 `pdfium.dll`） |
 | 截屏 | `xcap` 抓取鼠标所在显示器，前端全屏遮罩拖拽选区 |
 | 视频 | ffmpeg 管道输出 `rgb24` rawvideo，逐帧解析，无需落盘 |
+| 电子书 | EPUB/CBZ/XPS 走 zip + XML：EPUB 抽 xhtml 文本、XPS 取 `Glyphs UnicodeString`、CBZ 逐图 OCR；MOBI 自行实现 PalmDOC 解压；FB2 直接解析 XML |
+| PS/EPS | 调用本机 Ghostscript 渲染成 PNG 后 OCR（未安装则给出提示） |
+| 条码 | `rxing`（ZXing 的 Rust 移植）多码扫描，结果与文本一起展示/导出 |
+
+模型档案（`资源目录/models/<profile>/`，每个目录含 `det.onnx`、`rec.onnx`，可选 `cls.onnx`）：
+
+| 档案 | 体积 | 特点 |
+| --- | --- | --- |
+| `mobile`（内置） | 约 16 MB | 速度快，样例图约 0.4 s，适合截屏与批量 |
+| `server`（可选下载） | 约 200 MB | 更准（空格、易混字符明显更好），样例图约 4.8 s |
+| 自定义目录 | 任意 | 自行放入同结构 ONNX 模型 |
+
+服务器版模型可在「设置 → 识别模型」里点击下载（写入用户数据目录，支持断点续传），也可离线获取：`npm run assets:server`。
 
 参数默认值与 RapidOCR 一致：`limit_side_len=736`、`thresh=0.3`、`box_thresh=0.5`、`unclip_ratio=1.6`、`max_side_len=2000`、`text_score=0.5`、`rec_img_shape=3×48×320`，可在设置面板中调整。
 
@@ -68,6 +85,8 @@ src-tauri/src/
 
 - OFD 走「文本对象提取 + 内嵌图片 OCR」路线，不做完整版式渲染（OFD 渲染器不在本项目范围内）；纯矢量扫描件若既无文本对象也无内嵌图片，会提示无法识别。
 - 视频识别依赖系统 `ffmpeg`/`ffprobe`，可在设置中指定 exe 路径；默认按 1 帧/秒抽帧，可调。
+- PS/EPS 需要本机安装 Ghostscript；MOBI 若为 HUFF/CDIC 压缩会提示先用 Calibre 转 EPUB（PalmDOC 与未压缩版本可直接读）。
+- 条码识别基于 ZXing 的 Rust 移植：Micro QR、MaxiCode 暂无解码实现（ZXing 本身也不支持读取）。
 - 识别为单线程排队执行（同一时刻一张图），避免多任务抢占 CPU；批量任务按队列顺序处理并实时回报进度。
 - 也支持把文件（或文件夹）作为命令行参数启动，例如 `CrOCR.exe D:\扫描件\`，会自动入队并开始识别，可用于文件关联。
 - 若快捷键被其他软件占用，启动时会给出提示，可在设置里改成其他组合。
@@ -82,3 +101,19 @@ cargo test --test ocr_smoke -- --nocapture   # 查看逐行识别结果
 
 `tests/assets/sample.png|pdf|ofd` 为测试样例：图片与 PDF 走完整 OCR，OFD 走文本对象提取。
 
+
+## 关于
+
+- 作者：CrazYan · cnzyan@qq.com
+- 版本：0.2.0（程序内「设置 → 关于」可查看，顶栏也显示）
+- 许可证：MIT（见 [LICENSE](LICENSE)）
+
+### 隐私
+
+所有识别均在本机完成，不上传图片/文档/视频/截图/识别结果，无统计埋点。唯一联网行为是在设置中手动点击「下载高精度模型」时从 hf-mirror 下载模型文件。配置与模型保存在用户数据目录（`%APPDATA%\com.crocr.app`），删除即清除；程序不安装后台服务、不留驻进程。剪贴板只在点击「复制」时写入；只有在主动触发框选/全屏截屏时才截屏。
+
+第三方组件：ONNX Runtime（MIT）、pdfium（BSD-3-Clause）、RapidOCR 模型（Apache-2.0）、rxing（Apache-2.0）、Tauri（MIT/Apache-2.0）、Ghostscript（AGPL，仅在你自行安装并识别 PS/EPS 时被调用）。
+
+### 未成年人保护
+
+本软件为离线生产力工具，不含社交、支付、广告、内容推荐或账号体系，不收集任何个人信息（含未成年人信息）。未成年人应在监护人指导下使用，识别内容的来源合法性、版权与适当性由使用者及监护人负责。若监护人认为未成年人经邮件等方式提供了个人信息，可联系 cnzyan@qq.com 要求删除。

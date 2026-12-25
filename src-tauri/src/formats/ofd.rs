@@ -102,6 +102,7 @@ pub fn run(ctx: &mut RunCtx, path: &Path) -> Result<TaskResult> {
             .filter(|t| !t.is_empty())
             .map(|text| TextLine { text, score: 1.0, polygon: Vec::new() })
             .collect();
+        let layout_text = lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
         units.push(OcrUnit {
             index: i as u32,
             label: format!("第 {} 页", page.index + 1),
@@ -110,6 +111,8 @@ pub fn run(ctx: &mut RunCtx, path: &Path) -> Result<TaskResult> {
             elapsed_ms: 0,
             lines,
             preview: None,
+            layout_text,
+            barcodes: Vec::new(),
         });
     }
 

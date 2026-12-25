@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { api } from "../api";
-import type { EnvInfo, Settings } from "../types";
+import { api, onModelDownload } from "../api";
+import type { EnvInfo, ModelProfile, Settings, ThemeMode } from "../types";
 
 export function defaultSettings(): Settings {
   return {
@@ -19,10 +19,15 @@ export function defaultSettings(): Settings {
     videoDedupeThreshold: 6,
     videoMaxFrames: 900,
     ffmpegPath: "",
+    ghostscriptPath: "",
     hotkeyCapture: "Alt+Shift+A",
     hotkeyFullscreen: "Alt+Shift+Q",
     outputFormat: "txt",
     saveDir: "",
+    enableBarcodes: true,
+    modelProfile: "mobile",
+    customModelDir: "",
+    theme: "dark",
   };
 }
 
@@ -31,6 +36,7 @@ export function SettingsPanel({
   env,
   onClose,
   onSaved,
+  onThemeChange,
   onReloadEnv,
   onNotify,
 }: {
@@ -38,10 +44,39 @@ export function SettingsPanel({
   env: EnvInfo | null;
   onClose: () => void;
   onSaved: (s: Settings) => void;
+  onThemeChange: (mode: ThemeMode) => void;
   onReloadEnv: () => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
   const [draft, setDraft] = useState<Settings>({ ...settings });
+  const [profiles, setProfiles] = useState<ModelProfile[]>([]);
+  const [downloading, setDownloading] = useState<{ profile: string; progress: number; message: string } | null>(
+    null,
+  );
+
+  const refreshModels = async () => setProfiles(await api.listModels());
+
+  useEffect(() => {
+    void refreshModels();
+    let unlisten: (() => void) | undefined;
+    onModelDownload((e) => {
+      if (e.state === "done") {
+        setDownloading(null);
+        void refreshModels().then(() => onReloadEnv());
+        onNotify("模型下载完成，可在上方切换使用");
+        return;
+      }
+      if (e.state === "error") {
+        setDownloading(null);
+        onNotify(`模型下载失败：${e.message}（再次点击可断点续传）`);
+        return;
+      }
+      setDownloading({ profile: e.profile, progress: e.progress, message: e.message });
+    }).then((un) => {
+      unlisten = un;
+    });
+    return () => unlisten?.();
+  }, [onNotify, onReloadEnv]);
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) =>
     setDraft((d) => ({ ...d, [key]: value }));
 
@@ -130,6 +165,16 @@ export function SettingsPanel({
                   onChange={(e) => set("maxSideLen", Number(e.target.value))}
                 />
               </Field>
+              <Field label="条码 / 二维码" hint="QR、Aztec、DataMatrix、PDF417、一维码等">
+                <label className="switch">
+                  <input
+                    type="checkbox"
+                    checked={draft.enableBarcodes}
+                    onChange={(e) => set("enableBarcodes", e.target.checked)}
+                  />
+                  <span>{draft.enableBarcodes ? "同时识别" : "关闭"}</span>
+                </label>
+              </Field>
               <Field label="方向分类" hint="自动纠正 180° 倒置文本">
                 <label className="switch">
                   <input
@@ -173,6 +218,38 @@ export function SettingsPanel({
                   />
                   <span>{draft.pdfUseTextLayer ? "提取文本层" : "按页 OCR"}</span>
                 </label>
+              </Field>
+            </div>
+          </section>
+
+          <section>
+            <h4>PS / EPS</h4>
+            <div className="grid">
+              <Field
+                label="Ghostscript 路径"
+                hint={env?.ghostscript ? `已找到: ${env.ghostscript}` : "未检测到，PS/EPS 需要它渲染；留空自动探测"}
+              >
+                <div className="row-inline">
+                  <input
+                    type="text"
+                    placeholder="例如 C://Program Files\gs\gs10.04.0\bin\gswin64c.exe"
+                    value={draft.ghostscriptPath}
+                    onChange={(e) => set("ghostscriptPath", e.target.value)}
+                  />
+                  <button
+                    className="btn tiny"
+                    onClick={async () => {
+                      const picked = await open({
+                        multiple: false,
+                        directory: false,
+                        filters: [{ name: "gswin64c", extensions: ["exe"] }],
+                      });
+                      if (typeof picked === "string") set("ghostscriptPath", picked);
+                    }}
+                  >
+                    选择
+                  </button>
+                </div>
               </Field>
             </div>
           </section>
@@ -237,8 +314,113 @@ export function SettingsPanel({
           </section>
 
           <section>
+            <h4>识别模型</h4>
+            <div className="model-row">
+              {profiles.map((p) => {
+                const active = draft.modelProfile === p.id;
+                const selectable = p.available;
+                return (
+                  <label
+                    key={p.id}
+                    className={`model-option ${active ? "active" : ""} ${selectable ? "" : "disabled"}`}
+                    onClick={() => {
+                      if (selectable) set("modelProfile", p.id);
+                    }}
+                  >
+                    <input type="radio" checked={active} readOnly disabled={!selectable} />
+                    <span>
+                      <div className="model-name">{p.name}</div>
+                      <div className="model-note">{p.note}</div>
+                    </span>
+                    <span className="model-badge">
+                      {p.available ? `${p.sizeMb.toFixed(0)} MB · 已就绪` : "未下载"}
+                    </span>
+                  </label>
+                );
+              })}
+
+              <div className="row-inline">
+                <button
+                  className="btn tiny ghost"
+                  onClick={() => {
+                    set("modelProfile", "custom");
+                    void refreshModels();
+                  }}
+                >
+                  使用自定义模型目录
+                </button>
+              </div>
+
+              {draft.modelProfile === "custom" && (
+                <div className="row-inline">
+                  <input
+                    type="text"
+                    placeholder="包含 det.onnx / rec.onnx 的目录"
+                    value={draft.customModelDir}
+                    onChange={(e) => set("customModelDir", e.target.value)}
+                  />
+                  <button
+                    className="btn tiny"
+                    onClick={async () => {
+                      const dir = await open({ multiple: false, directory: true });
+                      if (typeof dir === "string") {
+                        set("customModelDir", dir);
+                        void refreshModels();
+                      }
+                    }}
+                  >
+                    选择
+                  </button>
+                </div>
+              )}
+
+              {profiles.some((p) => !p.available) && (
+                <div className="row-inline">
+                  <button
+                    className="btn tiny"
+                    disabled={!!downloading}
+                    onClick={() => {
+                      const target = profiles.find((p) => !p.available);
+                      if (target) void api.downloadModels(target.id);
+                    }}
+                  >
+                    {downloading ? "下载中…" : "下载高精度模型（约 200 MB）"}
+                  </button>
+                  {downloading && (
+                    <span className="muted" style={{ alignSelf: "center", fontSize: 11 }}>
+                      {Math.round(downloading.progress * 100)}% · {downloading.message}
+                    </span>
+                  )}
+                </div>
+              )}
+              {downloading && (
+                <div className="bar">
+                  <div style={{ width: `${Math.max(3, downloading.progress * 100)}%` }} />
+                </div>
+              )}
+              <div className="field-hint">
+                切换模型后会自动重建识别引擎；服务器版更准但更慢。下载中断后再点一次即可断点续传。
+              </div>
+            </div>
+          </section>
+
+          <section>
             <h4>界面与输出</h4>
             <div className="grid">
+              <Field label="界面主题" hint="也可点右上角按钮快速切换">
+                <select
+                  value={draft.theme}
+                  onChange={(e) => {
+                    const value = e.target.value as ThemeMode;
+                    set("theme", value);
+                    onThemeChange(value);
+                  }}
+                >
+                  <option value="dark">暗色</option>
+                  <option value="light">亮色</option>
+                  <option value="system">跟随系统</option>
+                </select>
+              </Field>
               <Field label="框选截屏快捷键" hint="例如 Alt+A / Ctrl+Shift+A">
                 <input
                   type="text"
@@ -272,6 +454,72 @@ export function SettingsPanel({
             </div>
           </section>
 
+          <section>
+            <h4>关于</h4>
+            <div className="about">
+              <div className="about-head">
+                <span className="about-logo">文</span>
+                <div>
+                  <div className="about-name">
+                    CrOCR
+                    <span className="about-ver">v{env?.version ?? "0.2.0"}</span>
+                  </div>
+                  <div className="model-note">本地离线 OCR · 条码识别 · 电子书/文档解析</div>
+                </div>
+              </div>
+
+              <div className="about-grid">
+                <span className="about-key">作者</span>
+                <span>CrazYan</span>
+                <span className="about-key">邮箱</span>
+                <span>
+                  <button
+                    className="link"
+                    onClick={() => {
+                      void navigator.clipboard
+                        .writeText("cnzyan@qq.com")
+                        .then(() => onNotify("邮箱已复制：cnzyan@qq.com"))
+                        .catch(() => onNotify("cnzyan@qq.com"));
+                    }}
+                  >
+                    cnzyan@qq.com
+                  </button>
+                </span>
+                <span className="about-key">许可证</span>
+                <span>MIT License</span>
+                <span className="about-key">技术栈</span>
+                <span>Rust · Tauri 2 · RapidOCR (PP-OCRv4) · ONNX Runtime · pdfium · rxing</span>
+                <span className="about-key">数据目录</span>
+                <span className="mono">{env?.dataDir ?? "-"}</span>
+              </div>
+
+              <details className="about-details">
+                <summary>隐私声明</summary>
+                <ul>
+                  <li>所有识别均在本机完成，不上传图片、文档、视频、截图或识别结果，也不含任何统计埋点。</li>
+                  <li>
+                    唯一的联网行为是：在设置中手动点击「下载高精度模型」时，从 hf-mirror 镜像下载模型文件；以及你主动点击邮箱地址时系统弹出邮件客户端。除此之外不会发起任何网络请求。
+                  </li>
+                  <li>配置与可选模型保存在上方「数据目录」中，卸载或直接删除该目录即可清除全部本地数据；程序不安装后台服务，不留驻进程。</li>
+                  <li>剪贴板仅在点击「复制」时写入；不读取剪贴板内容，只有你主动触发框选/全屏截屏时才会截取屏幕。</li>
+                  <li>
+                    第三方组件：ONNX Runtime（MIT）、pdfium（BSD-3-Clause）、RapidOCR 模型（Apache-2.0）、rxing（Apache-2.0）、Tauri（MIT/Apache-2.0）、Ghostscript（AGPL，仅在你自己安装并主动识别 PS 时被调用）。
+                  </li>
+                </ul>
+              </details>
+
+              <details className="about-details">
+                <summary>未成年人保护</summary>
+                <ul>
+                  <li>本软件是离线生产力工具，不含社交、支付、广告、内容推荐或账号体系，不收集任何个人信息（包括未成年人的个人信息）。</li>
+                  <li>未成年人应在监护人指导下使用；识别内容的来源合法性、版权与适当性由使用者及其监护人负责。</li>
+                  <li>请勿使用本工具处理违法、侵权或不宜接触的内容；监护人应合理设置使用时间与使用场景。</li>
+                  <li>若监护人认为未成年人通过邮件等方式向作者提供了个人信息，可联系 cnzyan@qq.com 要求删除，作者将在核实后及时处理。</li>
+                </ul>
+              </details>
+            </div>
+          </section>
+
           <section className="env-box">
             <h4>运行环境</h4>
             <div className="env-list">
@@ -279,6 +527,9 @@ export function SettingsPanel({
               <span className={env?.models ? "ok" : "bad"}>OCR 模型 {env?.models ? "已就绪" : "缺失"}</span>
               <span className={env?.pdfium ? "ok" : "bad"}>pdfium {env?.pdfium ? "已加载" : "缺失"}</span>
               <span className={env?.ffmpeg ? "ok" : "bad"}>ffmpeg {env?.ffmpeg ? "可用" : "缺失"}</span>
+              <span className={env?.ghostscript ? "ok" : "bad"}>
+                Ghostscript {env?.ghostscript ? "可用" : "缺失"}
+              </span>
             </div>
             <div className="muted mono">数据目录: {env?.dataDir ?? "-"}</div>
           </section>

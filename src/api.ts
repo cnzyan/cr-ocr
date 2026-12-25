@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { CaptureData, EnvInfo, Rect, Settings, TaskInfo } from "./types";
+import type { CaptureData, EnvInfo, ModelDownloadEvent, ModelProfile, Rect, Settings, TaskInfo } from "./types";
 
 export const api = {
   appEnv: () => invoke<EnvInfo>("app_env"),
@@ -18,8 +18,8 @@ export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
 
-  exportTask: (id: string, format: string, target: string | null) =>
-    invoke<string>("export_task", { id, format, target }),
+  exportTask: (id: string, format: string, target: string | null, layoutUnits: number[] = []) =>
+    invoke<string>("export_task", { id, format, target, layoutUnits }),
   exportAll: (format: string, target: string | null) =>
     invoke<string>("export_all", { format, target }),
 
@@ -30,6 +30,9 @@ export const api = {
   captureFullscreen: () => invoke<TaskInfo>("capture_fullscreen"),
 
   applyHotkeys: () => invoke<string[]>("apply_hotkeys"),
+
+  listModels: () => invoke<ModelProfile[]>("list_models"),
+  downloadModels: (profile: string) => invoke<void>("download_models", { profile }),
 };
 
 export function onTaskUpdate(cb: (task: TaskInfo) => void): Promise<UnlistenFn> {
@@ -46,4 +49,8 @@ export function onCaptureDone(cb: (task: TaskInfo) => void): Promise<UnlistenFn>
 
 export function onCaptureError(cb: (msg: string) => void): Promise<UnlistenFn> {
   return listen<string>("capture-error", (e) => cb(e.payload));
+}
+
+export function onModelDownload(cb: (e: ModelDownloadEvent) => void): Promise<UnlistenFn> {
+  return listen<ModelDownloadEvent>("model-download", (e) => cb(e.payload));
 }

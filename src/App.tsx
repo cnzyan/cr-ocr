@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, onCaptureError, onTaskList, onTaskUpdate } from "./api";
-import type { EnvInfo, Settings, TaskInfo, TaskKind } from "./types";
+import type { EnvInfo, Settings, TaskInfo, TaskKind, ThemeMode } from "./types";
+import { applyTheme, THEME_LABEL, THEME_NEXT } from "./theme";
 import { Queue } from "./components/Queue";
 import { ResultPanel } from "./components/ResultPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
@@ -14,6 +15,7 @@ function modes(hotkeyCapture: string, hotkeyFullscreen: string) {
     { key: "image" as const, label: "图片", hint: "png jpg webp bmp tiff gif" },
     { key: "pdf" as const, label: "PDF", hint: "整册逐页识别" },
     { key: "ofd" as const, label: "OFD", hint: "国标版式文档" },
+    { key: "doc" as const, label: "文档", hint: "epub mobi fb2 cbz xps ps" },
     { key: "video" as const, label: "视频", hint: "逐帧识别，可忽略近似帧" },
     { key: "capture" as const, label: "截屏", hint: `${hotkeyCapture} 框选 · ${hotkeyFullscreen} 全屏` },
   ];
@@ -29,9 +31,19 @@ export default function App() {
   const [dragging, setDragging] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
+  const themeMode: ThemeMode = settings?.theme ?? "dark";
   const hotkeyCapture = settings?.hotkeyCapture ?? "Alt+Shift+A";
   const hotkeyFullscreen = settings?.hotkeyFullscreen ?? "Alt+Shift+Q";
   const MODES = useMemo(() => modes(hotkeyCapture, hotkeyFullscreen), [hotkeyCapture, hotkeyFullscreen]);
+
+  useEffect(() => {
+    applyTheme(themeMode);
+    if (themeMode !== "system") return;
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    const onChange = () => applyTheme("system");
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [themeMode]);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -131,6 +143,7 @@ export default function App() {
               extensions: [
                 "png", "jpg", "jpeg", "bmp", "webp", "tif", "tiff", "gif",
                 "pdf", "ofd", "mp4", "mov", "mkv", "avi", "webm", "flv",
+                "epub", "mobi", "azw3", "fb2", "cbz", "xps", "oxps", "ps", "eps",
               ],
             },
           ]
@@ -144,7 +157,9 @@ export default function App() {
                     ? ["pdf"]
                     : mode === "ofd"
                       ? ["ofd"]
-                      : ["mp4", "mov", "mkv", "avi", "webm", "flv"],
+                      : mode === "doc"
+                        ? ["epub", "mobi", "azw3", "fb2", "cbz", "xps", "oxps", "ps", "eps"]
+                        : ["mp4", "mov", "mkv", "avi", "webm", "flv"],
             },
           ];
     const picked = await open({ multiple: true, directory: false, filters });
@@ -171,6 +186,15 @@ export default function App() {
     const failed = tasks.filter((t) => t.status === "failed").length;
     return { pending, running, done, failed };
   }, [tasks]);
+
+  const cycleTheme = useCallback(async () => {
+    const next = THEME_NEXT[themeMode];
+    applyTheme(next);
+    if (settings) {
+      const saved = await api.saveSettings({ ...settings, theme: next });
+      setSettings(saved);
+    }
+  }, [settings, themeMode]);
 
   const startAll = useCallback(async () => {
     const ids = visible.filter((t) => t.status === "pending" || t.status === "failed").map((t) => t.id);
@@ -211,7 +235,7 @@ export default function App() {
           <span className="logo">文</span>
           <div>
             <div className="brand-name">CrOCR</div>
-            <div className="brand-sub">本地离线文字识别 · RapidOCR</div>
+            <div className="brand-sub">本地离线文字识别 · v{env?.version ?? "0.2.0"}</div>
           </div>
         </div>
         <div className="env">
@@ -226,6 +250,13 @@ export default function App() {
           </button>
           <button className="btn" onClick={captureFull} title={hotkeyFullscreen}>
             全屏识别
+          </button>
+          <button
+            className="btn ghost theme-toggle"
+            title={`当前：${THEME_LABEL[themeMode]}（点击切换）`}
+            onClick={() => void cycleTheme()}
+          >
+            {themeMode === "dark" ? "🌙 暗色" : themeMode === "light" ? "☀️ 亮色" : "🖥 系统"}
           </button>
           <button className="btn ghost icon" onClick={() => setSettingsOpen(true)} title="设置">
             ⚙
@@ -322,8 +353,15 @@ export default function App() {
         <SettingsPanel
           settings={settings}
           env={env}
-          onClose={() => setSettingsOpen(false)}
-          onSaved={(s) => setSettings(s)}
+          onClose={() => {
+            setSettingsOpen(false);
+            applyTheme(themeMode);
+          }}
+          onSaved={(s) => {
+            setSettings(s);
+            applyTheme(s.theme);
+          }}
+          onThemeChange={applyTheme}
           onReloadEnv={async () => setEnv(await api.appEnv())}
           onNotify={notify}
         />

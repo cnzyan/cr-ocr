@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api } from "../api";
-import { KIND_LABEL, STATUS_LABEL, type TaskInfo } from "../types";
+import { KIND_LABEL, STATUS_LABEL, type OcrUnit, type TaskInfo } from "../types";
 
 type View = "text" | "overlay" | "lines";
 
@@ -20,6 +20,8 @@ export function ResultPanel({
 }) {
   const [view, setView] = useState<View>("text");
   const [unitIdx, setUnitIdx] = useState(0);
+  // 每个单元（图片 / PDF 页 / 视频帧）独立记忆是否按原图排版
+  const [layoutUnits, setLayoutUnits] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     setUnitIdx(0);
@@ -27,19 +29,34 @@ export function ResultPanel({
 
   const units = task?.result?.units ?? [];
   const unit = units[Math.min(unitIdx, Math.max(units.length - 1, 0))];
+
+  const keyOf = (u: OcrUnit) => `${task?.id ?? ""}:${u.index}`;
+  const isLayout = (u: OcrUnit) => layoutUnits.has(keyOf(u));
+
+  const toggleLayout = (u: OcrUnit) => {
+    setLayoutUnits((prev) => {
+      const next = new Set(prev);
+      const key = keyOf(u);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const textOf = (u: OcrUnit) =>
+    isLayout(u) ? u.layoutText || plainText(u) : plainText(u);
+
   const allText = useMemo(() => {
     if (!task?.result) return "";
-    if (units.length <= 1) return task.result.text;
-    return units
-      .map((u) => `【${u.label}】\n${u.lines.map((l) => l.text).join("\n")}`)
-      .join("\n\n");
-  }, [task?.result, units]);
+    if (units.length <= 1) return units.length ? textOf(units[0]) : task.result.text;
+    return units.map((u) => `【${u.label}】\n${textOf(u)}`).join("\n\n");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [task?.result, units, layoutUnits]);
 
-  const currentText = useMemo(() => {
-    if (!unit) return "";
-    if (units.length <= 1) return unit.lines.map((l) => l.text).join("\n");
-    return unit.lines.map((l) => l.text).join("\n");
-  }, [unit, units.length]);
+  const currentText = unit ? textOf(unit) : "";
+  const barHits = units.flatMap((u) => u.barcodes ?? []);
+  const layoutList = units.filter((u) => isLayout(u)).map((u) => u.index);
+  const layoutCount = layoutList.length;
 
   const copy = async (text: string) => {
     try {
@@ -53,7 +70,7 @@ export function ResultPanel({
   const doExport = async () => {
     if (!task) return;
     try {
-      const path = await api.exportTask(task.id, format, null);
+      const path = await api.exportTask(task.id, format, null, layoutList);
       onNotify(`已导出: ${path}`);
     } catch (err) {
       onNotify(`导出失败: ${err}`);
@@ -75,7 +92,7 @@ export function ResultPanel({
             <li>
               {hotkeyCapture} 框选截屏识别，{hotkeyFullscreen} 全屏识别
             </li>
-            <li>视频可按时间间隔抽帧并自动忽略近似帧</li>
+            <li>文本可按原图版式排列，逐页/逐帧可单独切换</li>
           </ul>
         </div>
       </section>
@@ -113,6 +130,14 @@ export function ResultPanel({
               明细
             </button>
           </div>
+          <button
+            className={`btn tiny ${layoutCount ? "primary" : ""}`}
+            onClick={() => (unit ? toggleLayout(unit) : undefined)}
+            title="按原图位置还原缩进与多列（每个页/帧可单独切换）"
+            disabled={!unit}
+          >
+            排版{layoutCount ? ` · ${layoutCount}` : ""}
+          </button>
           <button className="btn tiny" onClick={() => copy(view === "text" ? allText : currentText)}>
             复制
           </button>
@@ -134,9 +159,9 @@ export function ResultPanel({
           {units.map((u, i) => (
             <button
               key={u.index}
-              className={`unit-chip ${i === unitIdx ? "active" : ""}`}
+              className={`unit-chip ${i === unitIdx ? "active" : ""} ${isLayout(u) ? "laid" : ""}`}
               onClick={() => setUnitIdx(i)}
-              title={`${u.label} · ${u.lines.length} 行`}
+              title={`${u.label} · ${u.lines.length} 行${isLayout(u) ? " · 已排版" : ""}`}
             >
               {u.label}
             </button>
@@ -165,7 +190,39 @@ export function ResultPanel({
             {task.result && !task.result.text && (
               <div className="alert">未识别到文字，可尝试提高图片清晰度或降低置信度阈值</div>
             )}
-            <textarea className="text-view" readOnly value={allText} spellCheck={false} />
+            {barHits.length > 0 && (
+              <div className="barcode-row">
+                <span className="muted">条码 {barHits.length}</span>
+                {barHits.map((hit, i) => (
+                  <button
+                    key={i}
+                    className="barcode-chip"
+                    title={`${hit.format}：${hit.text}（点击复制）`}
+                    onClick={() => copy(hit.text)}
+                  >
+                    <b>{hit.format}</b>
+                    <span>{hit.text}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="text-blocks">
+              {units.map((u) => (
+                <div className={`text-block ${isLayout(u) ? "laid" : ""}`} key={u.index}>
+                  <div className="text-block-head">
+                    <span className="muted">{units.length > 1 ? u.label : "识别文本"}</span>
+                    <button
+                      className={`btn tiny ${isLayout(u) ? "primary" : "ghost"}`}
+                      onClick={() => toggleLayout(u)}
+                    >
+                      {isLayout(u) ? "排版中" : "排版"}
+                    </button>
+                  </div>
+                  <pre className="text-pre">{textOf(u) || "（无文字）"}</pre>
+                </div>
+              ))}
+              {!units.length && <div className="muted">该任务没有识别结果</div>}
+            </div>
           </>
         )}
 
@@ -202,6 +259,10 @@ export function ResultPanel({
       </div>
     </section>
   );
+}
+
+function plainText(unit: OcrUnit) {
+  return unit.lines.map((l) => l.text).join("\n");
 }
 
 function chunk(points: number[]) {

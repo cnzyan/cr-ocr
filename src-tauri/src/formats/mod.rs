@@ -1,5 +1,6 @@
 //! 各类输入（图片 / PDF / OFD / 视频 / 截屏）到 OCR 结果的适配层。
 
+pub mod docs;
 pub mod image;
 pub mod ofd;
 pub mod pdf;
@@ -53,6 +54,12 @@ impl<'a> RunCtx<'a> {
         } else {
             None
         };
+        let layout_text = crate::ocr::layout::layout_text(&lines);
+        let barcodes = if self.settings.enable_barcodes {
+            crate::barcode::scan(img)
+        } else {
+            Vec::new()
+        };
         Ok(OcrUnit {
             index,
             label: label.to_string(),
@@ -61,6 +68,8 @@ impl<'a> RunCtx<'a> {
             elapsed_ms: started.elapsed().as_millis() as u64,
             lines,
             preview,
+            layout_text,
+            barcodes,
         })
     }
 }

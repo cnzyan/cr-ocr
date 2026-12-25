@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../api";
+import { applyTheme } from "../theme";
 import type { CaptureData } from "../types";
 
 interface Sel {
@@ -17,6 +18,44 @@ export function CaptureOverlay() {
   const anchor = useRef<{ x: number; y: number } | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
+  const tipRef = useRef<HTMLDivElement>(null);
+  const [tipPos, setTipPos] = useState<{ left: number; top: number } | null>(null);
+
+  // 遮罩是独立窗口，需要自己应用主题
+  useEffect(() => {
+    api
+      .getSettings()
+      .then((s) => applyTheme(s.theme))
+      .catch(() => undefined);
+  }, []);
+
+  // 操作条尽量贴近选区，减少鼠标移动
+  useLayoutEffect(() => {
+    const tip = tipRef.current;
+    if (!sel || !tip) {
+      setTipPos(null);
+      return;
+    }
+    const x = Math.min(sel.x0, sel.x1);
+    const y = Math.min(sel.y0, sel.y1);
+    const w = Math.abs(sel.x1 - sel.x0);
+    const h = Math.abs(sel.y1 - sel.y0);
+    const barW = tip.offsetWidth || 380;
+    const barH = tip.offsetHeight || 46;
+    const margin = 10;
+
+    let left = x + w - barW;
+    left = Math.min(Math.max(margin, left), window.innerWidth - barW - margin);
+
+    let top = y + h + margin;
+    if (top + barH > window.innerHeight - margin) {
+      top = y - barH - margin;
+    }
+    if (top < margin) {
+      top = Math.min(y + margin, window.innerHeight - barH - margin);
+    }
+    setTipPos({ left, top });
+  }, [sel]);
 
   useEffect(() => {
     let alive = true;
@@ -126,7 +165,11 @@ export function CaptureOverlay() {
         />
         {sel && <SelectionBox sel={sel} sx={ratio().sx} sy={ratio().sy} />}
       </div>
-      <div className="capture-tip">
+      <div
+        ref={tipRef}
+        className={`capture-tip ${tipPos ? "floating" : ""}`}
+        style={tipPos ? { left: tipPos.left, top: tipPos.top } : undefined}
+      >
         <span>拖拽框选需要识别的区域</span>
         <span className="muted">Enter 确认 · Esc 取消 · 双击整屏</span>
         <div className="capture-buttons">

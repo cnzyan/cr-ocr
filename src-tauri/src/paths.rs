@@ -19,3 +19,8 @@ pub fn resources_dir() -> PathBuf {
 pub fn models_dir() -> PathBuf {
     resources_dir().join("models")
 }
+
+/// 所有可用模型目录（内置 + 用户下载目录）
+pub fn model_roots(data_dir: &std::path::Path) -> Vec<PathBuf> {
+    vec![models_dir(), data_dir.join("models")]
+}

@@ -1,5 +1,7 @@
+pub mod barcode;
 pub mod formats;
 pub mod model;
+pub mod models;
 pub mod ocr;
 pub mod paths;
 mod jobs;
@@ -24,16 +26,31 @@ fn err_str(e: anyhow::Error) -> String {
 #[tauri::command]
 fn app_env(state: State<'_, SharedState>) -> EnvInfo {
     let settings = state.settings_snapshot();
+    let active_model = models::resolve_dir(&state.data_dir, &settings.model_profile, &settings.custom_model_dir);
     EnvInfo {
-        models: paths::models_dir().join("ch_PP-OCRv4_det_infer.onnx").is_file()
-            && paths::models_dir().join("ch_PP-OCRv4_rec_infer.onnx").is_file(),
+        models: active_model.join("det.onnx").is_file() && active_model.join("rec.onnx").is_file(),
         onnx: paths::resources_dir().join("onnxruntime.dll").is_file()
             || std::env::var_os("ORT_DYLIB_PATH").is_some(),
         pdfium: paths::resources_dir().join("pdfium.dll").is_file(),
+        ghostscript: formats::docs::find_ghostscript(&settings.ghostscript_path)
+            .map(|p| p.to_string_lossy().to_string()),
         ffmpeg: formats::video::ffmpeg_available(&settings.ffmpeg_path),
         version: env!("CARGO_PKG_VERSION").to_string(),
         data_dir: state.data_dir.to_string_lossy().to_string(),
     }
+}
+
+// ---------------- 模型档案 ----------------
+
+#[tauri::command]
+fn list_models(state: State<'_, SharedState>) -> Vec<models::ModelProfile> {
+    let settings = state.settings_snapshot();
+    models::list(&state.data_dir, &settings.custom_model_dir)
+}
+
+#[tauri::command]
+fn download_models(app: AppHandle, state: State<'_, SharedState>, profile: String) {
+    models::start_download(app, state.data_dir.clone(), profile);
 }
 
 // ---------------- 任务管理 ----------------
@@ -237,8 +254,14 @@ fn save_settings(app: AppHandle, state: State<'_, SharedState>, settings: Settin
 // ---------------- 导出 ----------------
 
 #[tauri::command]
-fn export_task(state: State<'_, SharedState>, id: String, format: String, target: Option<String>) -> Result<String, String> {
-    jobs::export_task(&state, &id, &format, target).map_err(err_str)
+fn export_task(
+    state: State<'_, SharedState>,
+    id: String,
+    format: String,
+    target: Option<String>,
+    layout_units: Option<Vec<u32>>,
+) -> Result<String, String> {
+    jobs::export_task(&state, &id, &format, target, &layout_units.unwrap_or_default()).map_err(err_str)
 }
 
 #[tauri::command]
@@ -504,7 +527,7 @@ fn handle_hotkey(app: &AppHandle, shortcut: &str) {
 
 fn resolve_resources(app: &AppHandle) -> PathBuf {
     if let Ok(dir) = app.path().resource_dir() {
-        if dir.join("models").join("ch_PP-OCRv4_rec_infer.onnx").is_file() {
+        if dir.join("models").join("mobile").join("rec.onnx").is_file() {
             return dir;
         }
         if dir.join("resources").join("models").is_dir() {
@@ -564,6 +587,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_env,
+            list_models,
+            download_models,
             get_tasks,
             add_paths,
             remove_task,

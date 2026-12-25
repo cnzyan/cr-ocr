@@ -10,12 +10,17 @@ import os from "node:os";
 const root = path.resolve(import.meta.dirname, "..");
 const resDir = path.join(root, "src-tauri", "resources");
 const modelsDir = path.join(resDir, "models");
-mkdirSync(modelsDir, { recursive: true });
+const mobileDir = path.join(modelsDir, "mobile");
+const serverDir = path.join(modelsDir, "server");
+mkdirSync(mobileDir, { recursive: true });
+
+// --server：额外下载高精度（服务器版）模型，约 200 MB
+const withServer = process.argv.includes("--server");
 
 const ASSETS = [
   {
     name: "检测模型 ch_PP-OCRv4_det_infer.onnx",
-    dest: path.join(modelsDir, "ch_PP-OCRv4_det_infer.onnx"),
+    dest: path.join(mobileDir, "det.onnx"),
     size: 4_745_517,
     urls: [
       "https://hf-mirror.com/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx",
@@ -24,7 +29,7 @@ const ASSETS = [
   },
   {
     name: "识别模型 ch_PP-OCRv4_rec_infer.onnx",
-    dest: path.join(modelsDir, "ch_PP-OCRv4_rec_infer.onnx"),
+    dest: path.join(mobileDir, "rec.onnx"),
     size: 10_857_958,
     urls: [
       "https://hf-mirror.com/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx",
@@ -33,7 +38,7 @@ const ASSETS = [
   },
   {
     name: "方向分类模型 ch_ppocr_mobile_v2.0_cls_infer.onnx",
-    dest: path.join(modelsDir, "ch_ppocr_mobile_v2.0_cls_infer.onnx"),
+    dest: path.join(mobileDir, "cls.onnx"),
     size: 585_532,
     urls: [
       "https://hf-mirror.com/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_ppocr_mobile_v2.0_cls_infer.onnx",
@@ -56,13 +61,37 @@ const ASSETS = [
   },
 ];
 
+const SERVER_ASSETS = [
+  {
+    name: "高精度检测模型 det.onnx",
+    dest: path.join(serverDir, "det.onnx"),
+    size: 113_352_104,
+    urls: [
+      "https://hf-mirror.com/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_server_infer.onnx",
+      "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_server_infer.onnx",
+    ],
+  },
+  {
+    name: "高精度识别模型 rec.onnx",
+    dest: path.join(serverDir, "rec.onnx"),
+    size: 90_530_732,
+    urls: [
+      "https://hf-mirror.com/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_rec_server_infer.onnx",
+      "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_rec_server_infer.onnx",
+    ],
+  },
+];
+
 async function download(url, dest) {
   const resp = await fetch(url, { redirect: "follow" });
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
   await pipeline(Readable.fromWeb(resp.body), createWriteStream(dest));
 }
 
-for (const asset of ASSETS) {
+const ALL_ASSETS = withServer ? [...ASSETS, ...SERVER_ASSETS] : ASSETS;
+if (withServer) mkdirSync(serverDir, { recursive: true });
+
+for (const asset of ALL_ASSETS) {
   if (existsSync(asset.dest) && (!asset.size || statSync(asset.dest).size === asset.size)) {
     console.log(`✓ 已存在 ${asset.name}`);
     continue;

@@ -1,7 +1,7 @@
 {
   "name": "cr-ocr",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "本地离线 OCR 工具 (Tauri + RapidOCR)",
   "scripts": {
@@ -12,6 +12,7 @@
     "app:dev": "tauri dev",
     "app:build": "tauri build",
     "assets": "node scripts/fetch-assets.mjs",
+    "assets:server": "node scripts/fetch-assets.mjs --server",
     "icons": "tauri icon assets/logo.svg"
   },
   "dependencies": {
