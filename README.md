@@ -43,7 +43,7 @@ npx tauri build --no-bundle   # 只出可执行文件（不打包安装器），
 ```
 
 > 首次 `cargo` 构建会下载并编译约 500 个 crate（10-20 分钟），之后增量构建约 1-3 分钟。
-> `npm run app:build` 首次会下载 NSIS 打包工具（GitHub），网络不通时会失败，可改用 `--no-bundle`。
+> `npm run app:build` 首次会下载 NSIS 打包工具（GitHub）；若下载被墙，可手动下载 [nsis-3.13.zip](https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip) 解压后设置 `NSIS_PATH` 指向含 `makensis.exe` 的目录再执行打包，或改用 `npx tauri build --no-bundle` 只出可执行文件。
 
 > `src-tauri/resources` 下的模型与 DLL 体积较大，未纳入版本库，用 `npm run assets` 获取（默认走 hf-mirror 镜像）。
 > 若网络受限，可手动把 `ch_PP-OCRv4_det_infer.onnx`、`ch_PP-OCRv4_rec_infer.onnx`、`ch_ppocr_mobile_v2.0_cls_infer.onnx` 放到 `src-tauri/resources/models/`，把 `pdfium.dll`、`onnxruntime.dll` 放到 `src-tauri/resources/`。
