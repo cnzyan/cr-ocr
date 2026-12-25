@@ -1313,3 +1313,18 @@ html[data-theme="light"] .modal {
   font-size: 12px;
   line-height: 1.85;
 }
+
+/* 环境检测中的状态灯 */
+.chip.pending {
+  color: var(--text-mute);
+}
+
+.chip.pending i {
+  background: var(--text-mute);
+  animation: chip-pulse 1s ease-in-out infinite;
+}
+
+@keyframes chip-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}

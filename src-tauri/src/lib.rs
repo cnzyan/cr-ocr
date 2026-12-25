@@ -1,7 +1,9 @@
 pub mod barcode;
+pub mod components;
 pub mod formats;
 pub mod model;
 pub mod models;
+pub mod netutil;
 pub mod ocr;
 pub mod paths;
 mod jobs;
@@ -23,11 +25,12 @@ fn err_str(e: anyhow::Error) -> String {
 
 // ---------------- 基础环境 ----------------
 
-#[tauri::command]
-fn app_env(state: State<'_, SharedState>) -> EnvInfo {
+/// 真正做探测（会 spawn 若干进程，放到后台线程里跑）
+fn build_env(state: &AppState) -> EnvInfo {
     let settings = state.settings_snapshot();
     let active_model = models::resolve_dir(&state.data_dir, &settings.model_profile, &settings.custom_model_dir);
     EnvInfo {
+        probed: true,
         models: active_model.join("det.onnx").is_file() && active_model.join("rec.onnx").is_file(),
         onnx: paths::resources_dir().join("onnxruntime.dll").is_file()
             || std::env::var_os("ORT_DYLIB_PATH").is_some(),
@@ -35,6 +38,65 @@ fn app_env(state: State<'_, SharedState>) -> EnvInfo {
         ghostscript: formats::docs::find_ghostscript(&settings.ghostscript_path)
             .map(|p| p.to_string_lossy().to_string()),
         ffmpeg: formats::video::ffmpeg_available(&settings.ffmpeg_path),
+        download_backend: netutil::backend().to_string(),
+        hotkey_warnings: state
+            .hotkey_warnings
+            .lock()
+            .map(|w| w.clone())
+            .unwrap_or_default(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        data_dir: state.data_dir.to_string_lossy().to_string(),
+    }
+}
+
+/// 后台刷新环境信息，完成后通过 `env-ready` 事件推给界面
+fn refresh_env_async(app: &AppHandle) {
+    let state = app.state::<SharedState>();
+    {
+        let mut probing = state.env_probing.lock().unwrap_or_else(|e| e.into_inner());
+        if *probing {
+            return;
+        }
+        *probing = true;
+    }
+
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let state = app.state::<SharedState>();
+        let started = std::time::Instant::now();
+        let info = build_env(&state);
+        eprintln!("[env] 环境检测耗时 {:?}", started.elapsed());
+        if let Ok(mut slot) = state.env_cache.lock() {
+            *slot = Some(info.clone());
+        }
+        if let Ok(mut probing) = state.env_probing.lock() {
+            *probing = false;
+        }
+        let _ = app.emit("env-ready", info);
+    });
+}
+
+/// 立即返回：已探测过就给缓存，否则返回「检测中」占位并触发后台探测
+#[tauri::command]
+fn app_env(app: AppHandle, state: State<'_, SharedState>) -> EnvInfo {
+    if let Ok(slot) = state.env_cache.lock() {
+        if let Some(cached) = slot.as_ref() {
+            return cached.clone();
+        }
+    }
+    refresh_env_async(&app);
+    let settings = state.settings_snapshot();
+    let active_model = models::resolve_dir(&state.data_dir, &settings.model_profile, &settings.custom_model_dir);
+    let _ = active_model;
+    EnvInfo {
+        probed: false,
+        models: false,
+        onnx: paths::resources_dir().join("onnxruntime.dll").is_file(),
+        pdfium: paths::resources_dir().join("pdfium.dll").is_file(),
+        ghostscript: None,
+        ffmpeg: None,
+        download_backend: String::new(),
+        hotkey_warnings: Vec::new(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         data_dir: state.data_dir.to_string_lossy().to_string(),
     }
@@ -51,6 +113,12 @@ fn list_models(state: State<'_, SharedState>) -> Vec<models::ModelProfile> {
 #[tauri::command]
 fn download_models(app: AppHandle, state: State<'_, SharedState>, profile: String) {
     models::start_download(app, state.data_dir.clone(), profile);
+}
+
+/// 一键下载外挂组件（ffmpeg / ghostscript），成功后自动写回设置路径
+#[tauri::command]
+fn download_component(app: AppHandle, state: State<'_, SharedState>, id: String) {
+    components::start(app, state.data_dir.clone(), id);
 }
 
 // ---------------- 任务管理 ----------------
@@ -241,12 +309,16 @@ fn get_settings(state: State<'_, SharedState>) -> Settings {
 }
 
 #[tauri::command]
-fn save_settings(app: AppHandle, state: State<'_, SharedState>, settings: Settings) -> Result<Settings, String> {
+async fn save_settings(app: AppHandle, state: State<'_, SharedState>, settings: Settings) -> Result<Settings, String> {
     jobs::save_settings(&state.config_path, &settings).map_err(err_str)?;
     if let Ok(mut guard) = state.settings.lock() {
         *guard = settings.clone();
     }
     state.reset_engine();
+    if let Ok(mut slot) = state.env_cache.lock() {
+        *slot = None;
+    }
+    refresh_env_async(&app);
     let _ = app.emit("settings-changed", settings.clone());
     Ok(settings)
 }
@@ -254,7 +326,7 @@ fn save_settings(app: AppHandle, state: State<'_, SharedState>, settings: Settin
 // ---------------- 导出 ----------------
 
 #[tauri::command]
-fn export_task(
+async fn export_task(
     state: State<'_, SharedState>,
     id: String,
     format: String,
@@ -265,7 +337,7 @@ fn export_task(
 }
 
 #[tauri::command]
-fn export_all(state: State<'_, SharedState>, format: String, target: Option<String>) -> Result<String, String> {
+async fn export_all(state: State<'_, SharedState>, format: String, target: Option<String>) -> Result<String, String> {
     jobs::export_all(&state, &format, target).map_err(err_str)
 }
 
@@ -368,7 +440,7 @@ fn capture_region(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn capture_data(state: State<'_, SharedState>) -> Result<CaptureData, String> {
+async fn capture_data(state: State<'_, SharedState>) -> Result<CaptureData, String> {
     let preview = state
         .capture_preview
         .lock()
@@ -459,7 +531,7 @@ fn finish_capture(app: AppHandle, state: State<'_, SharedState>, rect: Option<Re
 }
 
 #[tauri::command]
-fn capture_fullscreen(app: AppHandle) -> Result<TaskInfo, String> {
+async fn capture_fullscreen(app: AppHandle) -> Result<TaskInfo, String> {
     let cursor = app.cursor_position().ok().map(|p| (p.x as i32, p.y as i32));
     let shot = formats::screen::capture_monitor_at(cursor).map_err(err_str)?;
     let rgb = formats::rgba_to_rgb(&shot.image);
@@ -482,6 +554,25 @@ fn apply_hotkeys(app: AppHandle, state: State<'_, SharedState>) -> Vec<String> {
 }
 
 fn register_hotkeys(app: &AppHandle, settings: &Settings) -> Vec<String> {
+    let sig = format!(
+        "{}|{}",
+        settings.hotkey_capture.trim(),
+        settings.hotkey_fullscreen.trim()
+    );
+    {
+        let state = app.state::<SharedState>();
+        if let Ok(existing) = state.hotkey_sig.lock() {
+            if existing.as_str() == sig {
+                return Vec::new();
+            }
+        }
+        {
+            let mut guard = state.hotkey_sig.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = sig.clone();
+        }
+    }
+
+
     let manager = app.global_shortcut();
     let _ = manager.unregister_all();
     let mut warnings = Vec::new();
@@ -589,6 +680,7 @@ pub fn run() {
             app_env,
             list_models,
             download_models,
+            download_component,
             get_tasks,
             add_paths,
             remove_task,

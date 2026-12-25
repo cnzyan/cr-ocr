@@ -122,6 +122,8 @@ pub fn list(data_dir: &Path, custom_dir: &str) -> Vec<ModelProfile> {
 
 struct DownloadSpec {
     url: &'static str,
+    /// 备用源（镜像），与 url 同为官方/镜像，下载前会测速择优
+    mirror: &'static str,
     file: &'static str,
     bytes: u64,
 }
@@ -131,11 +133,13 @@ fn specs(profile: &str) -> Option<Vec<DownloadSpec>> {
         "server" => Some(vec![
             DownloadSpec {
                 url: "https://hf-mirror.com/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_server_infer.onnx",
+                mirror: "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_server_infer.onnx",
                 file: "det.onnx",
                 bytes: 113_352_104,
             },
             DownloadSpec {
                 url: "https://hf-mirror.com/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_rec_server_infer.onnx",
+                mirror: "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_rec_server_infer.onnx",
                 file: "rec.onnx",
                 bytes: 90_530_732,
             },
@@ -181,6 +185,18 @@ pub fn start_download(app: AppHandle, data_dir: PathBuf, profile: String) {
             *guard = false;
         }
     });
+}
+
+/// 模型各源测速后按快慢排序（hf-mirror 在国内通常更快）
+fn rank_sources(urls: Vec<&'static str>) -> Vec<String> {
+    let urls: Vec<String> = urls.into_iter().map(|u| u.to_string()).collect();
+    if urls.len() < 2 {
+        return urls;
+    }
+    crate::netutil::rank(&urls)
+        .into_iter()
+        .map(|r| r.url)
+        .collect()
 }
 
 fn download_inner(app: &AppHandle, data_dir: &Path, profile: &str) -> Result<()> {
@@ -229,17 +245,33 @@ fn download_inner(app: &AppHandle, data_dir: &Path, profile: &str) -> Result<()>
         };
         emit(app, profile, (done + existing) as f32 / total as f32, &message);
 
-        // 先尝试续传；服务端不支持 Range 时退回整包重下
-        let result = run_curl(&spec.url, &part, resume, Some((app, profile, base, total, spec.bytes)));
-        if let Err(err) = result {
-            if resume {
+        // 两个源先测速，再按快慢顺序尝试；第一个源可续传
+        let sources = rank_sources(vec![spec.url, spec.mirror]);
+        let mut last_err: Option<anyhow::Error> = None;
+        for (i, url) in sources.iter().enumerate() {
+            let use_resume = resume && i == 0;
+            if i > 0 {
                 let _ = std::fs::remove_file(&part);
-                emit(app, profile, done as f32 / total as f32, "续传失败，改为重新下载");
-                run_curl(&spec.url, &part, false, Some((app, profile, done, total, spec.bytes)))
-                    .map_err(|e| anyhow!("{err:#}；重试也失败: {e:#}"))?;
-            } else {
-                return Err(err);
             }
+            let expect = spec.bytes;
+            let result = crate::netutil::download(url, &part, use_resume, &mut |now: u64| {
+                let overall = base + now.min(expect);
+                let p = (overall as f32 / total as f32).min(0.99);
+                emit(app, profile, p, "下载模型文件…");
+            });
+            match result {
+                Ok(()) => {
+                    last_err = None;
+                    break;
+                }
+                Err(e) => last_err = Some(e),
+            }
+        }
+        if let Some(err) = last_err {
+            return Err(anyhow!(
+                "{err:#}（下载后端: {}）",
+                crate::netutil::backend()
+            ));
         }
 
         let size = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
@@ -265,56 +297,3 @@ fn download_inner(app: &AppHandle, data_dir: &Path, profile: &str) -> Result<()>
     Ok(())
 }
 
-fn run_curl(
-    url: &str,
-    dest: &Path,
-    resume: bool,
-    progress: Option<(&AppHandle, &str, u64, u64, u64)>,
-) -> Result<()> {
-    let mut cmd = std::process::Command::new("curl.exe");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    cmd.arg("-L").arg("--fail").arg("--silent").arg("--show-error");
-    if resume {
-        // -C - : 从已下载字节处继续
-        cmd.arg("-C").arg("-");
-    }
-    cmd.arg("-o")
-        .arg(dest)
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped());
-
-    let mut child = cmd.spawn().map_err(|e| anyhow!("无法启动 curl.exe: {e}"))?;
-
-    // 轮询文件大小回报进度（续传时以 .part 实际大小为准）
-    loop {
-        if let Some((app, profile, base, total, expect)) = progress {
-            // dest 是 .part 文件，续传时它已包含之前下载的字节，因此直接用其大小
-            let now = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
-            let overall = base + now.min(expect);
-            let p = overall as f32 / total as f32;
-            emit(app, profile, p.min(0.99), "下载模型文件…");
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    let mut msg = String::new();
-                    if let Some(mut err) = child.stderr.take() {
-                        use std::io::Read;
-                        let _ = err.read_to_string(&mut msg);
-                    }
-                    return Err(anyhow!("curl 退出码 {:?} {}", status.code(), msg.trim()));
-                }
-                break;
-            }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(500)),
-            Err(e) => return Err(anyhow!("等待下载失败: {e}")),
-        }
-    }
-    Ok(())
-}

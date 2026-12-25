@@ -206,6 +206,12 @@ pub struct EnvInfo {
     pub onnx: bool,
     pub pdfium: bool,
     pub ghostscript: Option<String>,
+    /// 下载后端: curl | powershell | none
+    pub download_backend: String,
+    /// 启动时快捷键注册失败的原因
+    pub hotkey_warnings: Vec<String>,
+    /// 是否已完成探测（false 表示仍在后台检测，界面显示「检测中」）
+    pub probed: bool,
     pub ffmpeg: Option<String>,
     pub version: String,
     pub data_dir: String,

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
-import { api, onCaptureError, onTaskList, onTaskUpdate } from "./api";
+import { api, onCaptureError, onEnvReady, onTaskList, onTaskUpdate } from "./api";
 import type { EnvInfo, Settings, TaskInfo, TaskKind, ThemeMode } from "./types";
 import { applyTheme, THEME_LABEL, THEME_NEXT } from "./theme";
 import { Queue } from "./components/Queue";
@@ -31,6 +31,7 @@ export default function App() {
   const [dragging, setDragging] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
+  const ready = !!env?.probed;
   const themeMode: ThemeMode = settings?.theme ?? "dark";
   const hotkeyCapture = settings?.hotkeyCapture ?? "Alt+Shift+A";
   const hotkeyFullscreen = settings?.hotkeyFullscreen ?? "Alt+Shift+Q";
@@ -67,12 +68,13 @@ export default function App() {
     let unlistenDrop: (() => void) | undefined;
     let unlistenAll: (() => void) | undefined;
     let unlistenErr: (() => void) | undefined;
+    let unlistenEnv: (() => void) | undefined;
     (async () => {
       try {
         setSettings(await api.getSettings());
-        setEnv(await api.appEnv());
-        const hkWarnings = await api.applyHotkeys();
-        if (hkWarnings.length) notify(hkWarnings.join("；"));
+        const info = await api.appEnv();
+        setEnv(info);
+        if (info.probed && info.hotkeyWarnings?.length) notify(info.hotkeyWarnings.join("；"));
         const list = await api.getTasks();
         setTasks(list);
         if (list.length) setSelected(list[0].id);
@@ -91,6 +93,10 @@ export default function App() {
         unlistenAll = unlistenList;
         const webview = getCurrentWebview();
         unlistenErr = await onCaptureError((msg) => notify(`截屏失败: ${msg}`));
+        unlistenEnv = await onEnvReady((ready) => {
+          setEnv(ready);
+          if (ready.hotkeyWarnings?.length) notify(ready.hotkeyWarnings.join("；"));
+        });
         unlistenDrop = await webview.onDragDropEvent((event) => {
           const p = event.payload as { type: string; paths?: string[] };
           if (p.type === "enter" || p.type === "over") setDragging(true);
@@ -109,6 +115,7 @@ export default function App() {
       unlistenDrop?.();
       unlistenAll?.();
       unlistenErr?.();
+      unlistenEnv?.();
     };
   }, [notify, upsert]);
 
@@ -239,10 +246,14 @@ export default function App() {
           </div>
         </div>
         <div className="env">
-          <Chip ok={!!env?.onnx} label="ONNX" />
-          <Chip ok={!!env?.models} label="模型" />
-          <Chip ok={!!env?.pdfium} label="PDF" />
-          <Chip ok={!!env?.ffmpeg} label="视频" title={env?.ffmpeg ?? "未检测到 ffmpeg"} />
+          <Chip ok={ready ? !!env!.onnx : null} label="ONNX" />
+          <Chip ok={ready ? !!env!.models : null} label="模型" />
+          <Chip ok={ready ? !!env!.pdfium : null} label="PDF" />
+          <Chip
+            ok={ready ? !!env!.ffmpeg : null}
+            label="视频"
+            title={ready ? (env!.ffmpeg ?? "未检测到 ffmpeg") : "检测中…"}
+          />
         </div>
         <div className="top-actions">
           <button className="btn primary" onClick={captureRegion} title={hotkeyCapture}>
@@ -372,9 +383,13 @@ export default function App() {
   );
 }
 
-function Chip({ ok, label, title }: { ok: boolean; label: string; title?: string }) {
+function Chip({ ok, label, title }: { ok: boolean | null; label: string; title?: string }) {
+  const cls = ok === null ? "pending" : ok ? "on" : "off";
   return (
-    <span className={`chip ${ok ? "on" : "off"}`} title={title ?? (ok ? `${label} 就绪` : `${label} 不可用`)}>
+    <span
+      className={`chip ${cls}`}
+      title={title ?? (ok === null ? `${label} 检测中…` : ok ? `${label} 就绪` : `${label} 不可用`)}
+    >
       <i />
       {label}
     </span>

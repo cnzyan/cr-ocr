@@ -14,6 +14,7 @@
 - **视频逐帧 OCR**：ffmpeg 流式抽帧 + 差值哈希（dHash）去近似帧，只识别画面变化的帧
 - **批量**：拖入文件或整个文件夹，任务队列顺序执行，可取消、可导出
 - **主题**：暗色 / 亮色 / 跟随系统，右上角一键切换
+- **启动不卡顿**：环境探测（ffmpeg / Ghostscript / 下载后端）在后台线程完成，窗口先出、状态灯先显示「检测中」再转绿
 - **模型可选**：内置 PP-OCRv4 轻量版；可一键下载 PP-OCRv4 服务器版（约 200 MB，支持断点续传），或指定自定义模型目录
 
 ## 技术实现
@@ -84,7 +85,8 @@ src-tauri/src/
 ## 说明与限制
 
 - OFD 走「文本对象提取 + 内嵌图片 OCR」路线，不做完整版式渲染（OFD 渲染器不在本项目范围内）；纯矢量扫描件若既无文本对象也无内嵌图片，会提示无法识别。
-- 视频识别依赖系统 `ffmpeg`/`ffprobe`，可在设置中指定 exe 路径；默认按 1 帧/秒抽帧，可调。
+- 下载：模型 / ffmpeg / Ghostscript 都支持一键下载。下载前会**并发测速**所有候选源（含 ghfast、gh-proxy、ghproxy.net、ghp.ci 等 GitHub 镜像，256 KB 取样、8 秒封顶），按实测速度排序后取最快的开始，失败或掉速（<4 KB/s 持续 30 秒）自动换下一个源并续传。系统没有 `curl.exe` 时自动退回 Windows 自带 PowerShell 的 `Invoke-WebRequest`（整包重下）托底。
+- 视频识别依赖 `ffmpeg`/`ffprobe`；PS/EPS 依赖 Ghostscript。两者都可以在「设置」里一键下载（断点续传，GitHub 源自动走 ghfast/gh-proxy 等镜像），也支持手动指定 exe 路径；视频默认按 1 帧/秒抽帧，可调。
 - PS/EPS 需要本机安装 Ghostscript；MOBI 若为 HUFF/CDIC 压缩会提示先用 Calibre 转 EPUB（PalmDOC 与未压缩版本可直接读）。
 - 条码识别基于 ZXing 的 Rust 移植：Micro QR、MaxiCode 暂无解码实现（ZXing 本身也不支持读取）。
 - 识别为单线程排队执行（同一时刻一张图），避免多任务抢占 CPU；批量任务按队列顺序处理并实时回报进度。

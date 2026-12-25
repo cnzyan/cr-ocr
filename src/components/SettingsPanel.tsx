@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { api, onModelDownload } from "../api";
-import type { EnvInfo, ModelProfile, Settings, ThemeMode } from "../types";
+import { api, onComponentDownload, onModelDownload } from "../api";
+import type { ComponentDownloadEvent, EnvInfo, ModelProfile, Settings, ThemeMode } from "../types";
 
 export function defaultSettings(): Settings {
   return {
@@ -53,6 +53,7 @@ export function SettingsPanel({
   const [downloading, setDownloading] = useState<{ profile: string; progress: number; message: string } | null>(
     null,
   );
+  const [componentBusy, setComponentBusy] = useState<Record<string, ComponentDownloadEvent>>({});
 
   const refreshModels = async () => setProfiles(await api.listModels());
 
@@ -75,7 +76,26 @@ export function SettingsPanel({
     }).then((un) => {
       unlisten = un;
     });
-    return () => unlisten?.();
+    let unlistenComponent: (() => void) | undefined;
+    onComponentDownload((e) => {
+      setComponentBusy((prev) => ({ ...prev, [e.id]: e }));
+      if (e.state === "done") {
+        onNotify(`${e.id} 已安装，路径已自动写入设置`);
+        void refreshModels();
+        void onReloadEnv();
+        void api.getSettings().then((s) => setDraft((d) => ({ ...d, ...s })));
+      }
+      if (e.state === "error") {
+        onNotify(`${e.id} 安装失败：${e.message}`);
+      }
+    }).then((un) => {
+      unlistenComponent = un;
+    });
+
+    return () => {
+      unlisten?.();
+      unlistenComponent?.();
+    };
   }, [onNotify, onReloadEnv]);
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) =>
     setDraft((d) => ({ ...d, [key]: value }));
@@ -249,8 +269,26 @@ export function SettingsPanel({
                   >
                     选择
                   </button>
+                  <button
+                    className="btn tiny primary"
+                    disabled={componentBusy["ghostscript"]?.state === "downloading"}
+                    onClick={() => void api.downloadComponent("ghostscript")}
+                  >
+                    {componentBusy["ghostscript"]?.state === "downloading" ? "下载中…" : "一键下载"}
+                  </button>
                 </div>
               </Field>
+              {componentBusy["ghostscript"] && (
+                <Field label="下载进度" hint={componentBusy["ghostscript"].message}>
+                  <div className="bar">
+                    <div
+                      style={{
+                        width: `${Math.max(3, (componentBusy["ghostscript"].progress || 0) * 100)}%`,
+                      }}
+                    />
+                  </div>
+                </Field>
+              )}
             </div>
           </section>
 
@@ -308,8 +346,26 @@ export function SettingsPanel({
                   <button className="btn tiny" onClick={pickFfmpeg}>
                     选择
                   </button>
+                  <button
+                    className="btn tiny primary"
+                    disabled={componentBusy["ffmpeg"]?.state === "downloading"}
+                    onClick={() => void api.downloadComponent("ffmpeg")}
+                  >
+                    {componentBusy["ffmpeg"]?.state === "downloading" ? "下载中…" : "一键下载"}
+                  </button>
                 </div>
               </Field>
+              {componentBusy["ffmpeg"] && (
+                <Field label="下载进度" hint={componentBusy["ffmpeg"].message}>
+                  <div className="bar">
+                    <div
+                      style={{
+                        width: `${Math.max(3, (componentBusy["ffmpeg"].progress || 0) * 100)}%`,
+                      }}
+                    />
+                  </div>
+                </Field>
+              )}
             </div>
           </section>
 
@@ -399,7 +455,8 @@ export function SettingsPanel({
                 </div>
               )}
               <div className="field-hint">
-                切换模型后会自动重建识别引擎；服务器版更准但更慢。下载中断后再点一次即可断点续传。
+                切换模型后会自动重建识别引擎；服务器版更准但更慢。下载前会先并发测速挑最快源，中断后再点一次即可断点续传。
+                下载后端：{env?.downloadBackend === "curl" ? "curl" : env?.downloadBackend === "powershell" ? "PowerShell（无 curl 时的托底）" : "不可用"}
               </div>
             </div>
           </section>

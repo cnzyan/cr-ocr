@@ -28,6 +28,13 @@ pub struct AppState {
     pub pending_images: Mutex<HashMap<String, RgbImage>>,
     pub data_dir: PathBuf,
     pub config_path: PathBuf,
+    /// 已注册的快捷键签名，避免重复注册
+    pub hotkey_sig: Mutex<String>,
+    /// 启动时注册快捷键的告警
+    pub hotkey_warnings: Mutex<Vec<String>>,
+    /// 环境探测结果缓存（探测较慢，异步填充）
+    pub env_cache: Mutex<Option<crate::model::EnvInfo>>,
+    pub env_probing: Mutex<bool>,
 }
 
 impl AppState {
@@ -48,6 +55,10 @@ impl AppState {
             pending_images: Mutex::new(HashMap::new()),
             data_dir,
             config_path,
+            hotkey_sig: Mutex::new(String::new()),
+            hotkey_warnings: Mutex::new(Vec::new()),
+            env_cache: Mutex::new(None),
+            env_probing: Mutex::new(false),
         })
     }
 

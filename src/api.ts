@@ -1,6 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { CaptureData, EnvInfo, ModelDownloadEvent, ModelProfile, Rect, Settings, TaskInfo } from "./types";
+import type {
+  CaptureData,
+  ComponentDownloadEvent,
+  EnvInfo,
+  ModelDownloadEvent,
+  ModelProfile,
+  Rect,
+  Settings,
+  TaskInfo,
+} from "./types";
 
 export const api = {
   appEnv: () => invoke<EnvInfo>("app_env"),
@@ -33,6 +42,7 @@ export const api = {
 
   listModels: () => invoke<ModelProfile[]>("list_models"),
   downloadModels: (profile: string) => invoke<void>("download_models", { profile }),
+  downloadComponent: (id: string) => invoke<void>("download_component", { id }),
 };
 
 export function onTaskUpdate(cb: (task: TaskInfo) => void): Promise<UnlistenFn> {
@@ -47,10 +57,18 @@ export function onCaptureDone(cb: (task: TaskInfo) => void): Promise<UnlistenFn>
   return listen<TaskInfo>("capture-done", (e) => cb(e.payload));
 }
 
+export function onEnvReady(cb: (env: EnvInfo) => void): Promise<UnlistenFn> {
+  return listen<EnvInfo>("env-ready", (e) => cb(e.payload));
+}
+
 export function onCaptureError(cb: (msg: string) => void): Promise<UnlistenFn> {
   return listen<string>("capture-error", (e) => cb(e.payload));
 }
 
 export function onModelDownload(cb: (e: ModelDownloadEvent) => void): Promise<UnlistenFn> {
   return listen<ModelDownloadEvent>("model-download", (e) => cb(e.payload));
+}
+
+export function onComponentDownload(cb: (e: ComponentDownloadEvent) => void): Promise<UnlistenFn> {
+  return listen<ComponentDownloadEvent>("component-download", (e) => cb(e.payload));
 }

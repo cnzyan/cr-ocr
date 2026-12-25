@@ -450,6 +450,24 @@ fn run_ps(ctx: &mut RunCtx, path: &Path) -> Result<TaskResult> {
 }
 
 pub fn find_ghostscript(configured: &str) -> Option<PathBuf> {
+    // 结果缓存：避免每次 app_env() 都去 spawn 多个进程探测
+    static CACHE: std::sync::Mutex<Option<(String, Option<PathBuf>)>> = std::sync::Mutex::new(None);
+    let key = configured.trim().to_string();
+    if let Ok(guard) = CACHE.lock() {
+        if let Some((cached_key, value)) = guard.as_ref() {
+            if cached_key == &key {
+                return value.clone();
+            }
+        }
+    }
+    let found = find_ghostscript_inner(&key);
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = Some((key, found.clone()));
+    }
+    found
+}
+
+fn find_ghostscript_inner(configured: &str) -> Option<PathBuf> {
     let configured = configured.trim();
     if !configured.is_empty() {
         let p = PathBuf::from(configured);

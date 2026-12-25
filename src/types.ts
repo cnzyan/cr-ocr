@@ -55,6 +55,9 @@ export interface EnvInfo {
   onnx: boolean;
   pdfium: boolean;
   ghostscript: string | null;
+  downloadBackend: string;
+  hotkeyWarnings: string[];
+  probed: boolean;
   ffmpeg: string | null;
   version: string;
   dataDir: string;
@@ -70,6 +73,13 @@ export interface ModelProfile {
   sizeMb: number;
   note: string;
   builtin: boolean;
+}
+
+export interface ComponentDownloadEvent {
+  id: string;
+  progress: number;
+  message: string;
+  state: "downloading" | "done" | "error";
 }
 
 export interface ModelDownloadEvent {
