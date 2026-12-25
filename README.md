@@ -87,7 +87,7 @@ src-tauri/src/
 - OFD 走「文本对象提取 + 内嵌图片 OCR」路线，不做完整版式渲染（OFD 渲染器不在本项目范围内）；纯矢量扫描件若既无文本对象也无内嵌图片，会提示无法识别。
 - 下载：模型 / ffmpeg / Ghostscript 都支持一键下载。下载前会**并发测速**所有候选源（含 ghfast、gh-proxy、ghproxy.net、ghp.ci 等 GitHub 镜像，256 KB 取样、8 秒封顶），按实测速度排序后取最快的开始，失败或掉速（<4 KB/s 持续 30 秒）自动换下一个源并续传。系统没有 `curl.exe` 时自动退回 Windows 自带 PowerShell 的 `Invoke-WebRequest`（整包重下）托底。
 - 视频识别依赖 `ffmpeg`/`ffprobe`；PS/EPS 依赖 Ghostscript。两者都可以在「设置」里一键下载（断点续传，GitHub 源自动走 ghfast/gh-proxy 等镜像），也支持手动指定 exe 路径；视频默认按 1 帧/秒抽帧，可调。
-- PS/EPS 需要本机安装 Ghostscript；MOBI 若为 HUFF/CDIC 压缩会提示先用 Calibre 转 EPUB（PalmDOC 与未压缩版本可直接读）。
+- PS/EPS 需要本机安装 Ghostscript（「一键下载」会下载官方安装包并请求 UAC 提权静默安装到数据目录；若 UAC 被拒绝，可手动安装后在设置里指定 `gswin64c.exe`）；MOBI 若为 HUFF/CDIC 压缩会提示先用 Calibre 转 EPUB（PalmDOC 与未压缩版本可直接读）。
 - 条码识别基于 ZXing 的 Rust 移植：Micro QR、MaxiCode 暂无解码实现（ZXing 本身也不支持读取）。
 - 识别为单线程排队执行（同一时刻一张图），避免多任务抢占 CPU；批量任务按队列顺序处理并实时回报进度。
 - 也支持把文件（或文件夹）作为命令行参数启动，例如 `CrOCR.exe D:\扫描件\`，会自动入队并开始识别，可用于文件关联。

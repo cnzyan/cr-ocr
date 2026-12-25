@@ -30,6 +30,13 @@ fn hidden(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+/// 创建一个隐藏窗口的子进程（GUI 程序调用控制台程序时必须这样做，否则会闪黑框）
+pub fn quiet_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
+    let mut cmd = Command::new(program);
+    hidden(&mut cmd);
+    cmd
+}
+
 fn curl_cmd() -> Command {
     let mut cmd = Command::new("curl.exe");
     hidden(&mut cmd);
@@ -40,7 +47,7 @@ fn curl_cmd() -> Command {
 pub fn curl_available() -> bool {
     static CACHE: OnceLock<bool> = OnceLock::new();
     *CACHE.get_or_init(|| {
-        Command::new("curl.exe")
+        quiet_command("curl.exe")
             .arg("--version")
             .stdin(Stdio::null())
             .stdout(Stdio::null())

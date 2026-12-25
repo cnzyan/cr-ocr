@@ -257,8 +257,7 @@ fn resolve_tool(name: &str, prefer_dir: Option<&Path>) -> Option<PathBuf> {
             }
         }
     }
-    let mut probe = Command::new(name);
-    if let Ok(out) = hidden(&mut probe).arg("-version").output() {
+    if let Ok(out) = crate::netutil::quiet_command(name).arg("-version").output() {
         if out.status.success() {
             return Some(PathBuf::from(name));
         }

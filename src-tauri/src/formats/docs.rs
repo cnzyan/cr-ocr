@@ -496,7 +496,7 @@ fn find_ghostscript_inner(configured: &str) -> Option<PathBuf> {
         }
     }
     for name in ["gswin64c.exe", "gswin32c.exe", "gs.exe", "gs"] {
-        if let Ok(out) = Command::new(name).arg("--version").output() {
+        if let Ok(out) = crate::netutil::quiet_command(name).arg("--version").output() {
             if out.status.success() {
                 return Some(PathBuf::from(name));
             }

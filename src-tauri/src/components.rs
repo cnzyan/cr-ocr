@@ -149,12 +149,22 @@ pub fn install_with(
     }
 
     let archive_path = target.join(archive_name(spec, 0));
-    download(spec, &archive_path, progress)?;
+    let part_path = archive_path.with_extension("part");
+    let ready = std::fs::metadata(&archive_path).map(|m| m.len()).unwrap_or(0) > 1024 * 1024
+        || std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0) > 1024 * 1024;
+    if !ready {
+        download(spec, &archive_path, progress)?;
+    } else if !archive_path.is_file() {
+        // 只有 .part 说明上次没下完，继续续传
+        download(spec, &archive_path, progress)?;
+    } else {
+        progress(0.88, "复用已下载的安装包");
+    }
 
     progress(0.9, "解压/安装中…");
     match spec.archive {
         Archive::Zip => extract_zip(&archive_path, &target)?,
-        Archive::Installer => run_installer(&archive_path, &target)?,
+        Archive::Installer => run_installer(&archive_path, &target, spec.exe, progress)?,
     }
 
     let exe = find_exe(&target, spec.exe)
@@ -274,7 +284,18 @@ fn extract_zip(archive: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
-fn run_installer(archive: &Path, target: &Path) -> Result<()> {
+fn run_installer(
+    archive: &Path,
+    target: &Path,
+    exe: &str,
+    progress: &mut dyn FnMut(f32, &str),
+) -> Result<()> {
+    // Ghostscript 的安装包强制要求管理员权限：非管理员下静默安装会静默失败（退出码 1、无文件），
+    // 直接走 UAC 提权，避免先白等一次失败的安装。
+    if is_elevation_required_status() {
+        return elevate_install(archive, target, exe, progress);
+    }
+
     let mut cmd = Command::new(archive);
     #[cfg(windows)]
     {
@@ -288,18 +309,120 @@ fn run_installer(archive: &Path, target: &Path) -> Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
 
-    let status = cmd
-        .spawn()
-        .map_err(|e| anyhow!("无法运行安装程序: {e}"))?
-        .wait()
-        .map_err(|e| anyhow!("等待安装程序失败: {e}"))?;
+    match cmd.spawn() {
+        Ok(mut child) => {
+            let status = child.wait().map_err(|e| anyhow!("等待安装程序失败: {e}"))?;
+            if status.success() {
+                Ok(())
+            } else {
+                elevate_install(archive, target, exe, progress)
+            }
+        }
+        Err(e) => {
+            if is_elevation_required(&e) {
+                elevate_install(archive, target, exe, progress)
+            } else {
+                Err(anyhow!("无法运行安装程序: {e}"))
+            }
+        }
+    }
+}
 
-    if !status.success() {
+/// 当前进程是否非管理员（非管理员时安装包一律走 UAC）
+fn is_elevation_required_status() -> bool {
+    #[cfg(windows)]
+    {
+        #[link(name = "shell32")]
+        extern "system" {
+            fn IsUserAnAdmin() -> i32;
+        }
+        return unsafe { IsUserAnAdmin() } == 0;
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// os error 740 = ERROR_ELEVATION_REQUIRED（安装包要求管理员权限）
+fn is_elevation_required(err: &std::io::Error) -> bool {
+    err.raw_os_error() == Some(740)
+}
+
+/// 用 ShellExecuteW("runas") 提起 UAC，把安装包以管理员身份静默安装到目标目录
+#[cfg(windows)]
+fn elevate_install(
+    archive: &Path,
+    target: &Path,
+    exe: &str,
+    progress: &mut dyn FnMut(f32, &str),
+) -> Result<()> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    fn wide(s: &OsStr) -> Vec<u16> {
+        s.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut core::ffi::c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> *mut core::ffi::c_void;
+    }
+
+    progress(0.92, "需要管理员权限，请在 UAC 弹窗中点击「是」…");
+
+    let op = wide(OsStr::new("runas"));
+    let file = wide(archive.as_os_str());
+    let params = wide(OsStr::new(&format!("/S /D={}", target.display())));
+    let dir = wide(target.as_os_str());
+
+    // SW_HIDE = 0，避免弹出安装界面
+    let ret = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            params.as_ptr(),
+            dir.as_ptr(),
+            0,
+        )
+    } as isize;
+
+    if ret <= 32 {
         return Err(anyhow!(
-            "静默安装失败（可能需要管理员权限），请手动安装后指定路径"
+            "安装需要管理员权限，UAC 请求被拒绝或无法启动（ShellExecute 返回 {ret}）。\
+             可选：右键以管理员身份运行安装包，或手动安装后在设置里指定 gswin64c.exe 路径"
         ));
     }
-    Ok(())
+
+    // ShellExecute 不返回进程句柄，改为轮询可执行文件是否出现
+    progress(0.94, "正在安装（约需 10-60 秒）…");
+    for _ in 0..120 {
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        if find_exe(target, exe).is_some() {
+            return Ok(());
+        }
+    }
+    Err(anyhow!(
+        "等待安装完成超时：请在 UAC 弹窗中允许安装，或手动安装后指定 gswin64c.exe 路径"
+    ))
+}
+
+#[cfg(not(windows))]
+fn elevate_install(
+    _archive: &Path,
+    _target: &Path,
+    _exe: &str,
+    _progress: &mut dyn FnMut(f32, &str),
+) -> Result<()> {
+    Err(anyhow!("当前平台不支持提权安装，请手动安装后指定路径"))
 }
 
 fn find_exe(root: &Path, name: &str) -> Option<PathBuf> {
@@ -362,6 +485,14 @@ mod tests {
         let out = std::process::Command::new(&exe).arg("-version").output().unwrap();
         assert!(out.status.success());
         println!("{}", String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or(""));
+    }
+
+    #[test]
+    fn detects_elevation_error() {
+        let e = std::io::Error::from_raw_os_error(740);
+        assert!(is_elevation_required(&e));
+        let other = std::io::Error::from_raw_os_error(5);
+        assert!(!is_elevation_required(&other));
     }
 
     #[test]
