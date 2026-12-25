@@ -15,6 +15,19 @@ use crate::ocr::imageops::{dhash64, gray_stddev, hamming};
 
 const MAX_WIDTH: u32 = 1280;
 
+/// Windows 下隐藏子进程控制台窗口（否则调用 ffmpeg 会闪出一个黑框）
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn hidden(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 pub fn run(ctx: &mut RunCtx, path: &Path) -> Result<TaskResult> {
     let started = Instant::now();
     let ffmpeg = resolve_ffmpeg(&ctx.settings.ffmpeg_path)
@@ -37,7 +50,8 @@ pub fn run(ctx: &mut RunCtx, path: &Path) -> Result<TaskResult> {
 
     ctx.report(0.02, "启动 ffmpeg");
 
-    let mut child = Command::new(&ffmpeg)
+    let mut ffmpeg_cmd = Command::new(&ffmpeg);
+    let mut child = hidden(&mut ffmpeg_cmd)
         .args([
             "-hide_banner",
             "-loglevel",
@@ -166,7 +180,8 @@ fn drain_stderr(child: &mut Child) -> Arc<Mutex<String>> {
 
 fn probe_size(ffprobe: &Option<PathBuf>, path: &Path) -> Option<(u32, u32)> {
     let exe = ffprobe.as_ref()?;
-    let out = Command::new(exe)
+    let mut cmd = Command::new(exe);
+    let out = hidden(&mut cmd)
         .args([
             "-v",
             "error",
@@ -193,7 +208,8 @@ fn probe_size(ffprobe: &Option<PathBuf>, path: &Path) -> Option<(u32, u32)> {
 
 fn probe_duration(ffprobe: &Option<PathBuf>, path: &Path) -> Option<f32> {
     let exe = ffprobe.as_ref()?;
-    let out = Command::new(exe)
+    let mut cmd = Command::new(exe);
+    let out = hidden(&mut cmd)
         .args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"])
         .arg(path)
         .output()
@@ -202,13 +218,34 @@ fn probe_duration(ffprobe: &Option<PathBuf>, path: &Path) -> Option<f32> {
 }
 
 pub fn resolve_ffmpeg(configured: &str) -> Option<PathBuf> {
-    if !configured.trim().is_empty() {
-        let p = PathBuf::from(configured.trim());
-        if p.is_file() {
-            return Some(p);
+    // 结果缓存，避免每次 app_env() 都去探测一遍（也减少子进程创建）
+    static CACHE: std::sync::Mutex<Option<(String, Option<PathBuf>)>> = std::sync::Mutex::new(None);
+    if let Ok(guard) = CACHE.lock() {
+        if let Some((key, value)) = guard.as_ref() {
+            if key == configured {
+                return value.clone();
+            }
         }
     }
-    resolve_tool("ffmpeg", None)
+
+    let found = {
+        let configured = configured.trim();
+        if !configured.is_empty() {
+            let p = PathBuf::from(configured);
+            if p.is_file() {
+                Some(p)
+            } else {
+                resolve_tool("ffmpeg", None)
+            }
+        } else {
+            resolve_tool("ffmpeg", None)
+        }
+    };
+
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = Some((configured.to_string(), found.clone()));
+    }
+    found
 }
 
 fn resolve_tool(name: &str, prefer_dir: Option<&Path>) -> Option<PathBuf> {
@@ -220,7 +257,8 @@ fn resolve_tool(name: &str, prefer_dir: Option<&Path>) -> Option<PathBuf> {
             }
         }
     }
-    if let Ok(out) = Command::new(name).arg("-version").output() {
+    let mut probe = Command::new(name);
+    if let Ok(out) = hidden(&mut probe).arg("-version").output() {
         if out.status.success() {
             return Some(PathBuf::from(name));
         }
