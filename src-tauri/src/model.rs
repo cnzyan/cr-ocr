@@ -223,7 +223,13 @@ impl Settings {
     /// 实际并发数：0 表示自动——每 4 个逻辑核心上一个队列，最多 4 个
     pub fn resolved_concurrency(&self) -> usize {
         if self.concurrency == 0 {
-            (cpu_cores() / 4).clamp(1, 4)
+            let cores = cpu_cores();
+            if self.gpu_enabled() {
+                // GPU 模式下单个会话吃不饱显卡，至少 2 个队列
+                (cores / 4).clamp(2, 4)
+            } else {
+                (cores / 4).clamp(1, 4)
+            }
         } else {
             (self.concurrency as usize).clamp(1, 4)
         }
@@ -245,7 +251,12 @@ impl Settings {
             det_limit_side_len: self.det_limit_side_len.clamp(320, 1600),
             det_box_thresh: self.det_box_thresh.clamp(0.1, 0.95),
             det_unclip_ratio: self.det_unclip_ratio.clamp(1.0, 3.0),
-            max_side_len: self.max_side_len.clamp(720, 4000),
+            // GPU（DirectML）下把输入边长压到 1280，避免单次内核过久触发 TDR(887A0006)
+            max_side_len: if self.gpu_enabled() {
+                self.max_side_len.clamp(720, 1280)
+            } else {
+                self.max_side_len.clamp(720, 4000)
+            },
             ..Default::default()
         }
     }

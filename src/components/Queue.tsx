@@ -79,7 +79,9 @@ export function Queue({
               )}
             </div>
             <div className="row-actions" onClick={(e) => e.stopPropagation()}>
-              {(task.status === "pending" || task.status === "failed" || task.status === "canceled") && (
+              {(task.status === "pending" ||
+                task.status === "failed" ||
+                task.status === "canceled") && (
                 <button className="btn tiny primary" onClick={() => onStart(task.id)}>
                   开始
                 </button>

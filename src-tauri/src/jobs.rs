@@ -15,6 +15,17 @@ use crate::formats::{self, screen, RunCtx};
 use crate::model::{OcrUnit, Settings, TaskInfo, TaskKind, TaskResult, TaskStatus};
 use crate::ocr::OcrEngine;
 
+/// 并发许可（Drop 时归还原位，避免 panic 泄漏名额）
+pub struct Permit {
+    state: Arc<AppState>,
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.state.release_permit();
+    }
+}
+
 pub struct AppState {
     pub tasks: Mutex<Vec<TaskInfo>>,
     pub settings: Mutex<Settings>,
@@ -34,14 +45,15 @@ pub struct AppState {
     /// 环境探测结果缓存（探测较慢，异步填充）
     pub env_cache: Mutex<Option<crate::model::EnvInfo>>,
     pub env_probing: Mutex<bool>,
-    /// 并发上限（由设置控制，运行时可调；0=自动）
-    pub concurrency: Mutex<usize>,
-    pub permits: Mutex<usize>,
-    pub permit_cv: std::sync::Condvar,
+    /// 并发闸门（limit 为上限，in_use 为正在执行数）
+    pub gate: Mutex<(usize, usize)>,
+    pub gate_cv: std::sync::Condvar,
     /// 引擎代次：设置变更后自增，工作线程据此重建引擎
     pub engine_gen: std::sync::atomic::AtomicU64,
     /// 实际是否在用 GPU（回退 CPU 时由工作线程写回）
     pub gpu_in_use: std::sync::atomic::AtomicBool,
+    /// DirectML 运行期出错后置 true，后续一律用 CPU
+    pub gpu_disabled: std::sync::atomic::AtomicBool,
 }
 
 impl AppState {
@@ -65,11 +77,11 @@ impl AppState {
             hotkey_warnings: Mutex::new(Vec::new()),
             env_cache: Mutex::new(None),
             env_probing: Mutex::new(false),
-            concurrency: Mutex::new(1),
-            permits: Mutex::new(1),
-            permit_cv: std::sync::Condvar::new(),
+            gate: Mutex::new((1, 0)),
+            gate_cv: std::sync::Condvar::new(),
             engine_gen: std::sync::atomic::AtomicU64::new(0),
             gpu_in_use: std::sync::atomic::AtomicBool::new(false),
+            gpu_disabled: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -82,34 +94,33 @@ impl AppState {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// 设置并发上限（运行时可调）
+    /// 设置并发上限（运行时可调；只改上限，不影响已在执行的任务）
     pub fn set_concurrency(&self, n: usize) {
         let n = n.clamp(1, 4);
-        if let Ok(mut guard) = self.concurrency.lock() {
-            *guard = n;
-        }
-        if let Ok(mut permits) = self.permits.lock() {
-            *permits = n;
-        }
-        self.permit_cv.notify_all();
+        let mut guard = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        guard.0 = n;
+        drop(guard);
+        self.gate_cv.notify_all();
+    }
+
+    fn acquire_permit_guard(self: &Arc<Self>) -> Permit {
+        self.acquire_permit();
+        Permit { state: Arc::clone(self) }
     }
 
     fn acquire_permit(&self) {
-        let mut permits = self.permits.lock().unwrap_or_else(|e| e.into_inner());
-        while *permits == 0 {
-            permits = self
-                .permit_cv
-                .wait(permits)
-                .unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        while guard.1 >= guard.0 {
+            guard = self.gate_cv.wait(guard).unwrap_or_else(|e| e.into_inner());
         }
-        *permits -= 1;
+        guard.1 += 1;
     }
 
     fn release_permit(&self) {
-        if let Ok(mut permits) = self.permits.lock() {
-            *permits += 1;
+        if let Ok(mut guard) = self.gate.lock() {
+            guard.1 = guard.1.saturating_sub(1);
         }
-        self.permit_cv.notify_one();
+        self.gate_cv.notify_all();
     }
 }
 
@@ -186,9 +197,13 @@ pub fn spawn_worker(app: AppHandle, state: Arc<AppState>) {
                         Err(_) => break,
                     }
                 };
-                state.acquire_permit();
-                process_task(&app, &state, &id, &mut engine, &mut engine_gen);
-                state.release_permit();
+                let permit = state.acquire_permit_guard();
+                let app2 = app.clone();
+                let state2 = Arc::clone(&state);
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    process_task(&app2, &state2, &id, &mut engine, &mut engine_gen);
+                }));
+                drop(permit);
             }
         });
     }
@@ -211,6 +226,12 @@ fn ensure_engine<'a>(
         );
         let mut cfg = settings.ocr_config();
         cfg.directml_dir = Some(crate::paths::resources_dir());
+        if state
+            .gpu_disabled
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            cfg.use_gpu = false;
+        }
         let engine = crate::ocr::create_engine(&model_dir, cfg)?;
         state
             .gpu_in_use
@@ -231,11 +252,20 @@ fn process_task(
     if let Ok(mut queued) = state.queued.lock() {
         queued.remove(id);
     }
-    let (path, kind, name) = {
+    let (path, kind, name, status) = {
         let Ok(tasks) = state.tasks.lock() else { return };
         let Some(task) = tasks.iter().find(|t| t.id == id) else { return };
-        (task.path.clone(), task.kind.clone(), task.name.clone())
+        (
+            task.path.clone(),
+            task.kind.clone(),
+            task.name.clone(),
+            task.status.clone(),
+        )
     };
+    // 排队期间被取消 / 已完成的，直接跳过，避免「取消无效」的错觉
+    if status == TaskStatus::Canceled || status == TaskStatus::Done {
+        return;
+    }
 
     let cancel = Arc::new(AtomicBool::new(false));
     if let Ok(mut flags) = state.cancel_flags.lock() {
@@ -299,6 +329,13 @@ fn process_task(
 
     let cancelled = cancel.load(Ordering::Relaxed);
     match result {
+        Ok(_result) if cancelled => {
+            update_task(app, state, id, |t| {
+                t.status = TaskStatus::Canceled;
+                t.stage = "已取消".to_string();
+                t.message = Some("已取消".to_string());
+            });
+        }
         Ok(result) => {
             let empty_note = result.text.trim().is_empty();
             let snapshot = update_task(app, state, id, |t| {
@@ -316,6 +353,25 @@ fn process_task(
         }
         Err(err) => {
             let msg = format!("{err:#}");
+            // DirectML 设备挂起/驱动异常：本次会话禁用 GPU，并立刻用 CPU 重试一次
+            let gpu_error = msg.contains("DML")
+                || msg.contains("887A")
+                || msg.contains("DirectML")
+                || msg.contains("GPU");
+            if gpu_error && !state.gpu_disabled.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("[gpu] 检测到 DirectML 异常，切换为 CPU 并重试: {msg}");
+                state
+                    .gpu_in_use
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
+                state
+                    .engine_gen
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                *engine_slot = None;
+                let _ = app.emit("gpu-fallback", msg.clone());
+                // 同一任务用 CPU 再跑一次
+                process_task(app, state, id, engine_slot, engine_gen);
+                return;
+            }
             update_task(app, state, id, |t| {
                 t.status = if cancelled { TaskStatus::Canceled } else { TaskStatus::Failed };
                 t.stage = "已结束".to_string();
@@ -360,16 +416,28 @@ pub fn enqueue(state: &AppState, ids: Vec<String>) {
     }
 }
 
+/// 批量取消：先复制 id 列表并释放 tasks 锁，再逐个取消。
+/// 注意：不能持有 tasks 锁去调用 `cancel`（内部还会锁 tasks，std::sync::Mutex 不可重入）。
+pub fn cancel_many(state: &AppState, ids: &[String]) {
+    for id in ids {
+        cancel(state, id);
+    }
+}
+
 pub fn cancel(state: &AppState, id: &str) {
     if let Ok(flags) = state.cancel_flags.lock() {
         if let Some(flag) = flags.get(id) {
             flag.store(true, Ordering::Relaxed);
         }
     }
-    // 排队中的任务直接标记取消
+    // 允许之后重新「开始」该任务
+    if let Ok(mut queued) = state.queued.lock() {
+        queued.remove(id);
+    }
+    // 排队中/正在跑的任务立刻在界面上标记为已取消（后台会尽快停下）
     if let Ok(mut tasks) = state.tasks.lock() {
         if let Some(task) = tasks.iter_mut().find(|t| t.id == id) {
-            if task.status == TaskStatus::Pending {
+            if task.status == TaskStatus::Pending || task.status == TaskStatus::Running {
                 task.status = TaskStatus::Canceled;
                 task.stage = "已取消".to_string();
             }
@@ -583,6 +651,54 @@ fn csv_escape(s: &str) -> String {
 
 /// 把多个识别单元拼成纯文本
 #[allow(dead_code)]
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(id: &str) -> TaskInfo {
+        TaskInfo {
+            id: id.to_string(),
+            name: id.to_string(),
+            path: String::new(),
+            kind: TaskKind::Capture,
+            size: 0,
+            status: TaskStatus::Pending,
+            progress: 0.0,
+            stage: "排队中".to_string(),
+            message: None,
+            result: None,
+            created_at: 0,
+        }
+    }
+
+    #[test]
+    fn cancel_many_does_not_deadlock() {
+        let dir = std::env::temp_dir().join(format!("crocr-cancel-{}", now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = AppState::new(dir.clone());
+        {
+            let mut tasks = state.tasks.lock().unwrap();
+            tasks.push(task("a"));
+            tasks.push(task("b"));
+        }
+
+        let st = Arc::clone(&state);
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            cancel_many(&st, &["a".to_string(), "b".to_string()]);
+            let _ = tx.send(());
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "cancel_many 卡死（疑似重复加锁）"
+        );
+
+        let tasks = state.tasks.lock().unwrap();
+        assert!(tasks.iter().all(|t| t.status == TaskStatus::Canceled));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 pub fn units_text(units: &[OcrUnit]) -> String {
     units
         .iter()

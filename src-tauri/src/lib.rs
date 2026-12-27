@@ -45,7 +45,11 @@ fn build_env(state: &AppState) -> EnvInfo {
             .map(|w| w.clone())
             .unwrap_or_default(),
         gpu_available: paths::resources_dir().join("DirectML.dll").is_file(),
-        gpu_active: settings.gpu_enabled() && paths::resources_dir().join("DirectML.dll").is_file(),
+        gpu_active: settings.gpu_enabled()
+            && paths::resources_dir().join("DirectML.dll").is_file()
+            && !state
+                .gpu_disabled
+                .load(std::sync::atomic::Ordering::Relaxed),
         cpu_cores: model::cpu_cores() as u32,
         concurrency: settings.resolved_concurrency() as u32,
         gpu_devices: list_gpu_adapters(),
@@ -244,13 +248,17 @@ fn remove_task(app: AppHandle, state: State<'_, SharedState>, id: String) {
 
 #[tauri::command]
 fn clear_tasks(app: AppHandle, state: State<'_, SharedState>) {
-    if let Ok(tasks) = state.tasks.lock() {
-        for task in tasks.iter() {
-            jobs::cancel(&state, &task.id);
-        }
-    }
+    let ids: Vec<String> = state
+        .tasks
+        .lock()
+        .map(|tasks| tasks.iter().map(|t| t.id.clone()).collect())
+        .unwrap_or_default();
+    jobs::cancel_many(&state, &ids);
     if let Ok(mut tasks) = state.tasks.lock() {
         tasks.clear();
+    }
+    if let Ok(mut queued) = state.queued.lock() {
+        queued.clear();
     }
     let _ = app.emit("task-list", Vec::<TaskInfo>::new());
 }
@@ -283,9 +291,11 @@ fn start_tasks(state: State<'_, SharedState>, ids: Option<Vec<String>>) {
     if let Ok(mut tasks) = state.tasks.lock() {
         for task in tasks.iter_mut() {
             if target.contains(&task.id) {
+                task.status = TaskStatus::Pending;
                 task.progress = 0.0;
                 task.stage = "排队中".to_string();
                 task.message = None;
+                task.result = None;
             }
         }
     }
@@ -304,12 +314,26 @@ fn cancel_task(app: AppHandle, state: State<'_, SharedState>, id: String) {
 
 #[tauri::command]
 fn cancel_all(app: AppHandle, state: State<'_, SharedState>) {
-    if let Ok(tasks) = state.tasks.lock() {
-        for task in tasks.iter() {
-            jobs::cancel(&state, &task.id);
-            if task.status == TaskStatus::Running {
-                let _ = app.emit("task-update", task.clone());
-            }
+    let targets: Vec<(String, bool)> = state
+        .tasks
+        .lock()
+        .map(|tasks| {
+            tasks
+                .iter()
+                .map(|t| (t.id.clone(), t.status == TaskStatus::Running))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    jobs::cancel_many(&state, &targets.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>());
+
+    let snapshot: Vec<TaskInfo> = state.tasks.lock().map(|t| t.clone()).unwrap_or_default();
+    for (id, was_running) in targets {
+        if !was_running {
+            continue;
+        }
+        if let Some(task) = snapshot.iter().find(|t| t.id == id) {
+            let _ = app.emit("task-update", task.clone());
         }
     }
 }
@@ -787,6 +811,14 @@ pub fn run() {
                 .app_data_dir()
                 .unwrap_or_else(|_| Path::new(".").to_path_buf());
             std::fs::create_dir_all(&data_dir).ok();
+
+            // 显式设置窗口/任务栏图标，避免偶发退回系统默认白方块
+            if let Some(win) = app.get_webview_window("main") {
+                let png: &[u8] = include_bytes!("../icons/128x128@2x.png");
+                if let Ok(icon) = tauri::image::Image::from_bytes(png) {
+                    let _ = win.set_icon(icon);
+                }
+            }
 
             let state = AppState::new(data_dir);
             app.manage(Arc::clone(&state));

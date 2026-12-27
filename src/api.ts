@@ -57,6 +57,10 @@ export function onCaptureDone(cb: (task: TaskInfo) => void): Promise<UnlistenFn>
   return listen<TaskInfo>("capture-done", (e) => cb(e.payload));
 }
 
+export function onGpuFallback(cb: (msg: string) => void): Promise<UnlistenFn> {
+  return listen<string>("gpu-fallback", (e) => cb(e.payload));
+}
+
 export function onEnvReady(cb: (env: EnvInfo) => void): Promise<UnlistenFn> {
   return listen<EnvInfo>("env-ready", (e) => cb(e.payload));
 }

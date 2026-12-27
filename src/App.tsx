@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
-import { api, onCaptureError, onEnvReady, onTaskList, onTaskUpdate } from "./api";
+import { api, onCaptureError, onEnvReady, onGpuFallback, onTaskList, onTaskUpdate } from "./api";
 import type { EnvInfo, Settings, TaskInfo, TaskKind, ThemeMode } from "./types";
 import { applyTheme, THEME_LABEL, THEME_NEXT } from "./theme";
 import { Queue } from "./components/Queue";
@@ -69,6 +70,7 @@ export default function App() {
     let unlistenAll: (() => void) | undefined;
     let unlistenErr: (() => void) | undefined;
     let unlistenEnv: (() => void) | undefined;
+    let unlistenGpu: (() => void) | undefined;
     (async () => {
       try {
         setSettings(await api.getSettings());
@@ -93,6 +95,10 @@ export default function App() {
         unlistenAll = unlistenList;
         const webview = getCurrentWebview();
         unlistenErr = await onCaptureError((msg) => notify(`截屏失败: ${msg}`));
+        unlistenGpu = await onGpuFallback((msg) => {
+          notify("GPU 推理异常，已切换 CPU 重试（可在设置关闭 GPU 加速）");
+          console.warn("gpu-fallback", msg);
+        });
         unlistenEnv = await onEnvReady((ready) => {
           setEnv(ready);
           if (ready.hotkeyWarnings?.length) notify(ready.hotkeyWarnings.join("；"));
@@ -116,6 +122,7 @@ export default function App() {
       unlistenAll?.();
       unlistenErr?.();
       unlistenEnv?.();
+      unlistenGpu?.();
     };
   }, [notify, upsert]);
 
@@ -204,7 +211,9 @@ export default function App() {
   }, [settings, themeMode]);
 
   const startAll = useCallback(async () => {
-    const ids = visible.filter((t) => t.status === "pending" || t.status === "failed").map((t) => t.id);
+    const ids = visible
+      .filter((t) => t.status === "pending" || t.status === "failed" || t.status === "canceled")
+      .map((t) => t.id);
     if (!ids.length) return notify("没有待识别文件");
     await api.startTasks(ids);
   }, [notify, visible]);
@@ -238,13 +247,14 @@ export default function App() {
   return (
     <div className="app">
       <header className="topbar">
-        <div className="brand">
+        <div className="brand" data-tauri-drag-region>
           <span className="logo">文</span>
           <div>
             <div className="brand-name">CrOCR</div>
             <div className="brand-sub">本地离线文字识别 · v{env?.version ?? "0.2.0"}</div>
           </div>
         </div>
+        <div className="titlebar-drag" data-tauri-drag-region />
         <div className="env">
           <Chip ok={ready ? !!env!.onnx : null} label="ONNX" />
           <Chip ok={ready ? !!env!.models : null} label="模型" />
@@ -285,6 +295,21 @@ export default function App() {
           <button className="btn ghost icon" onClick={() => setSettingsOpen(true)} title="设置">
             ⚙
           </button>
+          <div className="win-controls">
+            <button className="win-btn" onClick={() => void getCurrentWindow().minimize()} title="最小化">
+              –
+            </button>
+            <button
+              className="win-btn"
+              onClick={() => void getCurrentWindow().toggleMaximize()}
+              title="最大化 / 还原"
+            >
+              ▢
+            </button>
+            <button className="win-btn danger" onClick={() => void getCurrentWindow().close()} title="关闭">
+              ✕
+            </button>
+          </div>
         </div>
       </header>
 
@@ -335,11 +360,16 @@ export default function App() {
 
           <div className="queue-head">
             <span>
-              待处理 {stats.pending} · 识别中 {stats.running} · 完成 {stats.done}
+              待处理 {stats.pending} · 识别中 {stats.running}
+              {env?.concurrency ? `/${env.concurrency}` : ""} · 完成 {stats.done}
               {stats.failed ? ` · 失败 ${stats.failed}` : ""}
             </span>
             <div className="queue-actions">
-              <button className="btn tiny primary" onClick={startAll} disabled={!stats.pending && !stats.failed}>
+              <button
+                className="btn tiny primary"
+                onClick={startAll}
+                disabled={!stats.pending && !stats.failed && !tasks.some((t) => t.status === "canceled")}
+              >
                 开始识别
               </button>
               <button className="btn tiny" onClick={() => api.cancelAll()}>

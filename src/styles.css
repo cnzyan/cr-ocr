@@ -144,7 +144,7 @@ textarea {
 .env {
   display: flex;
   gap: 6px;
-  flex: 1;
+  flex: 0 0 auto;
 }
 
 .chip {
@@ -1437,4 +1437,45 @@ mark.hit.active {
   background: var(--warn);
   color: #1b1400;
   outline: 1px solid color-mix(in srgb, var(--warn) 80%, #000);
+}
+
+/* ---- 自绘标题栏（无边框窗口）---- */
+.titlebar-drag {
+  flex: 1;
+  height: 100%;
+  min-width: 24px;
+  align-self: stretch;
+}
+
+.win-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 6px;
+  padding-left: 6px;
+  border-left: 1px solid var(--line);
+}
+
+.win-btn {
+  width: 28px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.win-btn:hover {
+  background: var(--btn-hover-bg);
+  color: var(--text);
+}
+
+.win-btn.danger:hover {
+  background: #e5484d;
+  color: #fff;
 }

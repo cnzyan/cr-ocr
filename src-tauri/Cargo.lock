@@ -672,7 +672,7 @@ dependencies = [
 
 [[package]]
 name = "cr-ocr"
-version = "0.3.1"
+version = "0.3.6"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3901,6 +3901,7 @@ dependencies = [
  "gtk",
  "heck",
  "http",
+ "image",
  "jni",
  "libc",
  "log",
