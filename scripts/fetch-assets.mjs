@@ -16,6 +16,8 @@ mkdirSync(mobileDir, { recursive: true });
 
 // --server：额外下载高精度（服务器版）模型，约 200 MB
 const withServer = process.argv.includes("--server");
+// --gpu：额外提取 DirectML.dll（GPU 加速用，来自 onnxruntime-node 包）
+const withGpu = process.argv.includes("--gpu");
 
 const ASSETS = [
   {
@@ -124,6 +126,28 @@ for (const asset of ALL_ASSETS) {
     process.exitCode = 1;
   } else {
     console.log(`✓ ${asset.name}`);
+  }
+}
+
+if (withGpu) {
+  const dest = path.join(resDir, "DirectML.dll");
+  if (existsSync(dest)) {
+    console.log("✓ 已存在 DirectML.dll");
+  } else {
+    console.log("↓ DirectML.dll（来自 onnxruntime-node，约 115 MB）...");
+    const tgz = path.join(os.tmpdir(), `ort-node-${Date.now()}.tgz`);
+    await download("https://registry.npmjs.org/onnxruntime-node/-/onnxruntime-node-1.31.1.tgz", tgz);
+    const outDir = path.join(os.tmpdir(), `ort-node-${Date.now()}`);
+    mkdirSync(outDir, { recursive: true });
+    execFileSync("tar", ["-xzf", tgz, "-C", outDir], { stdio: "inherit" });
+    const src = path.join(outDir, "package", "bin", "napi-v6", "win32", "x64");
+    for (const name of ["DirectML.dll", "dxcompiler.dll"]) {
+      const from = path.join(src, name);
+      if (existsSync(from)) {
+        execFileSync("cmd", ["/c", "copy", "/Y", from, path.join(resDir, name)], { stdio: "inherit" });
+        console.log(`✓ ${name}`);
+      }
+    }
   }
 }
 

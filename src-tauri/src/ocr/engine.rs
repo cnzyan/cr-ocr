@@ -25,6 +25,12 @@ pub struct OcrConfig {
     pub min_height: u32,
     pub width_height_ratio: f32,
     pub threads: usize,
+    /// 是否使用 DirectML（GPU）推理
+    pub use_gpu: bool,
+    /// DirectML 适配器序号：-1 = 默认适配器
+    pub gpu_device: i32,
+    /// DirectML.dll 所在目录（GPU 模式需要预先加载）
+    pub directml_dir: Option<std::path::PathBuf>,
 }
 
 impl Default for OcrConfig {
@@ -39,6 +45,9 @@ impl Default for OcrConfig {
             min_height: 30,
             width_height_ratio: 8.0,
             threads: 0,
+            use_gpu: false,
+            gpu_device: -1,
+            directml_dir: None,
         }
     }
 }
@@ -81,6 +90,18 @@ pub fn shared_environment() -> Result<&'static Environment> {
 
 pub fn create_engine(model_dir: &Path, cfg: OcrConfig) -> Result<OcrEngine> {
     let env = shared_environment()?;
+    if cfg.use_gpu {
+        // 显卡/驱动不支持 DirectML 时不要让整个任务失败，回退 CPU 继续
+        match OcrEngine::new(env, model_dir, cfg.clone()) {
+            Ok(engine) => return Ok(engine),
+            Err(err) => {
+                eprintln!("[gpu] DirectML 初始化失败，回退 CPU: {err:#}");
+                let mut cpu_cfg = cfg;
+                cpu_cfg.use_gpu = false;
+                return OcrEngine::new(env, model_dir, cpu_cfg);
+            }
+        }
+    }
     OcrEngine::new(env, model_dir, cfg)
 }
 
@@ -105,10 +126,19 @@ impl OcrEngine {
                 .unwrap_or(4)
         };
 
-        let det = build_session(env, &det_path, threads).context("加载检测模型失败")?;
-        let rec = build_session(env, &rec_path, threads).context("加载识别模型失败")?;
+        if cfg.use_gpu {
+            preload_directml(cfg.directml_dir.as_deref());
+        }
+
+        let det = build_session(env, &det_path, threads, cfg.use_gpu, cfg.gpu_device)
+            .context("加载检测模型失败")?;
+        let rec = build_session(env, &rec_path, threads, cfg.use_gpu, cfg.gpu_device)
+            .context("加载识别模型失败")?;
         let cls = if cfg.use_cls && cls_path.exists() {
-            Some(build_session(env, &cls_path, threads).context("加载方向分类模型失败")?)
+            Some(
+                build_session(env, &cls_path, threads, cfg.use_gpu, cfg.gpu_device)
+                    .context("加载方向分类模型失败")?,
+            )
         } else {
             None
         };
@@ -122,6 +152,11 @@ impl OcrEngine {
 
     pub fn vocab_len(&self) -> usize {
         self.vocab.len()
+    }
+
+    /// 实际是否使用 GPU 推理（回退 CPU 时为 false）
+    pub fn gpu_active(&self) -> bool {
+        self.cfg.use_gpu
     }
 
     /// 对整张图做检测 + 识别，返回按 上→下、左→右 排序的文本行
@@ -376,8 +411,22 @@ fn ort_err(e: impl std::fmt::Display) -> anyhow::Error {
     anyhow!("ONNX Runtime 错误: {e}")
 }
 
-fn build_session(env: &Environment, path: &Path, threads: usize) -> Result<Session> {
-    let builder = Session::builder(env).map_err(ort_err)?;
+fn build_session(
+    env: &Environment,
+    path: &Path,
+    threads: usize,
+    gpu: bool,
+    gpu_device: i32,
+) -> Result<Session> {
+    let mut builder = Session::builder(env).map_err(ort_err)?;
+    if gpu {
+        let ep = if gpu_device >= 0 {
+            ort::ep::DirectML::default().with_device_id(gpu_device).build()
+        } else {
+            ort::ep::DirectML::default().build()
+        };
+        builder = builder.with_execution_providers([ep]).map_err(ort_err)?;
+    }
     let builder = builder
         .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(ort_err)?;
@@ -385,6 +434,42 @@ fn build_session(env: &Environment, path: &Path, threads: usize) -> Result<Sessi
     let session = builder.commit_from_file(path).map_err(ort_err)?;
     Ok(session)
 }
+
+/// ORT 的 DirectML EP 会按文件名 LoadLibrary("DirectML.dll")，
+/// 这里先按完整路径加载一次，让后续加载命中已加载模块（数据目录可能不在搜索路径里）。
+#[cfg(windows)]
+fn preload_directml(dir: Option<&Path>) {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LoadLibraryW(path: *const u16) -> *mut core::ffi::c_void;
+    }
+
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(dir) = dir {
+        candidates.push(dir.join("DirectML.dll"));
+    }
+    candidates.push(crate::paths::resources_dir().join("DirectML.dll"));
+
+    for candidate in candidates {
+        if !candidate.is_file() {
+            continue;
+        }
+        let wide: Vec<u16> = OsStr::new(&candidate)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
+        if !handle.is_null() {
+            return;
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn preload_directml(_dir: Option<&Path>) {}
 
 /// RapidOCR 的 sorted_boxes：先按 y 再按 x，允许 10px 内的行内微调
 fn sort_boxes(boxes: &mut Vec<[Pt; 4]>) {

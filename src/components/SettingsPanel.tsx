@@ -25,6 +25,11 @@ export function defaultSettings(): Settings {
     outputFormat: "txt",
     saveDir: "",
     enableBarcodes: true,
+    gpuMode: "auto",
+    gpuDevice: -1,
+    concurrency: 0,
+    hideOnRegionCapture: true,
+    hideOnFullscreenCapture: true,
     modelProfile: "mobile",
     customModelDir: "",
     theme: "dark",
@@ -194,6 +199,21 @@ export function SettingsPanel({
                   />
                   <span>{draft.enableBarcodes ? "同时识别" : "关闭"}</span>
                 </label>
+              </Field>
+              <Field
+                label="并发任务数"
+                hint={`同时识别的文件数。自动 = 每 4 个逻辑核心 1 个队列（你这台 ${env?.cpuCores ?? "?"} 核 → ${env?.concurrency ?? "?"} 并发）`}
+              >
+                <select
+                  value={draft.concurrency}
+                  onChange={(e) => set("concurrency", Number(e.target.value))}
+                >
+                  <option value={0}>自动（按 CPU 核心数）</option>
+                  <option value={1}>1（顺序）</option>
+                  <option value={2}>2</option>
+                  <option value={3}>3</option>
+                  <option value={4}>4</option>
+                </select>
               </Field>
               <Field label="方向分类" hint="自动纠正 180° 倒置文本">
                 <label className="switch">
@@ -458,8 +478,50 @@ export function SettingsPanel({
                   <div style={{ width: `${Math.max(3, downloading.progress * 100)}%` }} />
                 </div>
               )}
+              <div className="row-inline" style={{ alignItems: "center", gap: 8 }}>
+                <span style={{ fontSize: 12 }}>GPU 加速</span>
+                <select
+                  value={draft.gpuMode}
+                  onChange={(e) => set("gpuMode", e.target.value as "auto" | "on" | "off")}
+                  style={{ padding: "4px 8px", borderRadius: 7 }}
+                >
+                  <option value="auto">自动（高精度模型时启用）</option>
+                  <option value="on">始终启用</option>
+                  <option value="off">关闭</option>
+                </select>
+                <span className="muted" style={{ fontSize: 11 }}>
+                  {env?.gpuAvailable ? "DirectML 已就绪" : "缺少 DirectML.dll"}
+                </span>
+              </div>
+              <div className="row-inline" style={{ alignItems: "center", gap: 8 }}>
+                <span style={{ fontSize: 12 }}>显卡选择</span>
+                <select
+                  value={draft.gpuDevice}
+                  onChange={(e) => set("gpuDevice", Number(e.target.value))}
+                  style={{ padding: "4px 8px", borderRadius: 7 }}
+                >
+                  <option value={-1}>自动（DirectX 默认适配器）</option>
+                  {(env?.gpuDevices ?? []).map((name, i) => (
+                    <option key={i} value={i}>
+                      适配器 {i}（{name}）
+                    </option>
+                  ))}
+                  {!env?.gpuDevices?.length &&
+                    [0, 1, 2].map((i) => (
+                      <option key={i} value={i}>
+                        适配器 {i}
+                      </option>
+                    ))}
+                </select>
+              </div>
               <div className="field-hint">
-                切换模型后会自动重建识别引擎；服务器版更准但更慢。下载前会先并发测速挑最快源，中断后再点一次即可断点续传。
+                双显卡（核显 + 独显）机器上，「自动」会跟随 DirectX 默认适配器，通常是被系统判定的高性能显卡；
+                如果帧率/速度不理想，可手动切到另一块（枚举顺序未必与设备管理器一致，逐个试一次最快）。
+                当前检测到：{(env?.gpuDevices ?? []).join("、") || "未知"}
+              </div>
+              <div className="field-hint">
+                切换模型后会自动重建识别引擎。高精度（服务器版）在 CPU 上约 30 秒/张，开启 GPU（DirectML）可降到 2 秒左右；
+                轻量版本身很快，开 GPU 反而略慢，所以默认「自动」。下载前会先并发测速挑最快源，中断后再点一次即可断点续传。
                 下载后端：{env?.downloadBackend === "curl" ? "curl" : env?.downloadBackend === "powershell" ? "PowerShell（无 curl 时的托底）" : "不可用"}
               </div>
             </div>
@@ -495,6 +557,26 @@ export function SettingsPanel({
                   value={draft.hotkeyFullscreen}
                   onChange={(e) => set("hotkeyFullscreen", e.target.value)}
                 />
+              </Field>
+              <Field label="框选前隐藏本程序" hint="截图里不会出现本程序窗口；识别完成或取消后自动恢复">
+                <label className="switch">
+                  <input
+                    type="checkbox"
+                    checked={draft.hideOnRegionCapture}
+                    onChange={(e) => set("hideOnRegionCapture", e.target.checked)}
+                  />
+                  <span>{draft.hideOnRegionCapture ? "隐藏" : "不隐藏"}</span>
+                </label>
+              </Field>
+              <Field label="全屏识别前隐藏本程序" hint="与框选分开设置；截图后立即恢复窗口">
+                <label className="switch">
+                  <input
+                    type="checkbox"
+                    checked={draft.hideOnFullscreenCapture}
+                    onChange={(e) => set("hideOnFullscreenCapture", e.target.checked)}
+                  />
+                  <span>{draft.hideOnFullscreenCapture ? "隐藏" : "不隐藏"}</span>
+                </label>
               </Field>
               <Field label="默认导出格式">
                 <select value={draft.outputFormat} onChange={(e) => set("outputFormat", e.target.value)}>
@@ -611,6 +693,9 @@ export function SettingsPanel({
               <span className={env?.ffmpeg ? "ok" : "bad"}>ffmpeg {env?.ffmpeg ? "可用" : "缺失"}</span>
               <span className={env?.ghostscript ? "ok" : "bad"}>
                 Ghostscript {env?.ghostscript ? "可用" : "缺失"}
+              </span>
+              <span className={env?.gpuAvailable ? "ok" : "bad"}>
+                GPU {env?.gpuActive ? "已启用 (DirectML)" : env?.gpuAvailable ? "可用（未启用）" : "缺少 DirectML.dll"}
               </span>
             </div>
             <div className="muted mono">数据目录: {env?.dataDir ?? "-"}</div>

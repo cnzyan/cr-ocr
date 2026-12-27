@@ -20,7 +20,6 @@ pub struct AppState {
     pub settings: Mutex<Settings>,
     pub cancel_flags: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub queued: Mutex<HashSet<String>>,
-    pub engine: Mutex<Option<OcrEngine>>,
     pub queue: Mutex<Option<Receiver<String>>>,
     pub sender: Sender<String>,
     pub capture: Mutex<Option<screen::MonitorShot>>,
@@ -35,6 +34,14 @@ pub struct AppState {
     /// 环境探测结果缓存（探测较慢，异步填充）
     pub env_cache: Mutex<Option<crate::model::EnvInfo>>,
     pub env_probing: Mutex<bool>,
+    /// 并发上限（由设置控制，运行时可调；0=自动）
+    pub concurrency: Mutex<usize>,
+    pub permits: Mutex<usize>,
+    pub permit_cv: std::sync::Condvar,
+    /// 引擎代次：设置变更后自增，工作线程据此重建引擎
+    pub engine_gen: std::sync::atomic::AtomicU64,
+    /// 实际是否在用 GPU（回退 CPU 时由工作线程写回）
+    pub gpu_in_use: std::sync::atomic::AtomicBool,
 }
 
 impl AppState {
@@ -47,7 +54,6 @@ impl AppState {
             settings: Mutex::new(settings),
             cancel_flags: Mutex::new(HashMap::new()),
             queued: Mutex::new(HashSet::new()),
-            engine: Mutex::new(None),
             queue: Mutex::new(Some(receiver)),
             sender,
             capture: Mutex::new(None),
@@ -59,6 +65,11 @@ impl AppState {
             hotkey_warnings: Mutex::new(Vec::new()),
             env_cache: Mutex::new(None),
             env_probing: Mutex::new(false),
+            concurrency: Mutex::new(1),
+            permits: Mutex::new(1),
+            permit_cv: std::sync::Condvar::new(),
+            engine_gen: std::sync::atomic::AtomicU64::new(0),
+            gpu_in_use: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -67,9 +78,38 @@ impl AppState {
     }
 
     pub fn reset_engine(&self) {
-        if let Ok(mut guard) = self.engine.lock() {
-            *guard = None;
+        self.engine_gen
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// 设置并发上限（运行时可调）
+    pub fn set_concurrency(&self, n: usize) {
+        let n = n.clamp(1, 4);
+        if let Ok(mut guard) = self.concurrency.lock() {
+            *guard = n;
         }
+        if let Ok(mut permits) = self.permits.lock() {
+            *permits = n;
+        }
+        self.permit_cv.notify_all();
+    }
+
+    fn acquire_permit(&self) {
+        let mut permits = self.permits.lock().unwrap_or_else(|e| e.into_inner());
+        while *permits == 0 {
+            permits = self
+                .permit_cv
+                .wait(permits)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+        *permits -= 1;
+    }
+
+    fn release_permit(&self) {
+        if let Ok(mut permits) = self.permits.lock() {
+            *permits += 1;
+        }
+        self.permit_cv.notify_one();
     }
 }
 
@@ -124,15 +164,70 @@ pub fn spawn_worker(app: AppHandle, state: Arc<AppState>) {
         guard.take()
     };
     let Some(receiver) = receiver else { return };
+    let rx = Arc::new(Mutex::new(receiver));
 
-    std::thread::spawn(move || {
-        for id in receiver {
-            process_task(&app, &state, &id);
-        }
-    });
+    // 最多 4 个工作线程（实际并发由设置里的「并发任务数」通过信号量限制），
+    // 每个线程持有自己的引擎实例，避免 Session 的 &mut 冲突。
+    for _ in 0..4 {
+        let app = app.clone();
+        let state = Arc::clone(&state);
+        let rx = Arc::clone(&rx);
+        std::thread::spawn(move || {
+            let mut engine: Option<OcrEngine> = None;
+            let mut engine_gen = u64::MAX;
+            loop {
+                let id = {
+                    let guard = match rx.lock() {
+                        Ok(g) => g,
+                        Err(_) => break,
+                    };
+                    match guard.recv() {
+                        Ok(id) => id,
+                        Err(_) => break,
+                    }
+                };
+                state.acquire_permit();
+                process_task(&app, &state, &id, &mut engine, &mut engine_gen);
+                state.release_permit();
+            }
+        });
+    }
 }
 
-fn process_task(app: &AppHandle, state: &Arc<AppState>, id: &str) {
+/// 取（必要时创建）本线程的引擎；设置变更后自动重建
+fn ensure_engine<'a>(
+    state: &AppState,
+    settings: &Settings,
+    slot: &'a mut Option<OcrEngine>,
+    gen_slot: &mut u64,
+    gen: u64,
+) -> Result<&'a mut OcrEngine> {
+    if slot.is_none() || *gen_slot != gen {
+        *slot = None;
+        let model_dir = crate::models::resolve_dir(
+            &state.data_dir,
+            &settings.model_profile,
+            &settings.custom_model_dir,
+        );
+        let mut cfg = settings.ocr_config();
+        cfg.directml_dir = Some(crate::paths::resources_dir());
+        let engine = crate::ocr::create_engine(&model_dir, cfg)?;
+        state
+            .gpu_in_use
+            .store(engine.gpu_active(), std::sync::atomic::Ordering::Relaxed);
+        *slot = Some(engine);
+        *gen_slot = gen;
+    }
+    Ok(slot.as_mut().unwrap())
+}
+
+fn process_task(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    id: &str,
+    engine_slot: &mut Option<OcrEngine>,
+    engine_gen: &mut u64,
+) {
     if let Ok(mut queued) = state.queued.lock() {
         queued.remove(id);
     }
@@ -157,17 +252,11 @@ fn process_task(app: &AppHandle, state: &Arc<AppState>, id: &str) {
 
     let settings = state.settings_snapshot();
 
+    let gen = state
+        .engine_gen
+        .load(std::sync::atomic::Ordering::Relaxed);
     let result = (|| -> Result<TaskResult> {
-        let mut engine_guard = state.engine.lock().map_err(|_| anyhow!("引擎状态锁定失败"))?;
-        if engine_guard.is_none() {
-            let model_dir = crate::models::resolve_dir(
-                &state.data_dir,
-                &settings.model_profile,
-                &settings.custom_model_dir,
-            );
-            *engine_guard = Some(crate::ocr::create_engine(&model_dir, settings.ocr_config())?);
-        }
-        let engine = engine_guard.as_mut().unwrap();
+        let engine = ensure_engine(state, &settings, engine_slot, engine_gen, gen)?;
 
         let app_handle = app.clone();
         let task_id = id.to_string();

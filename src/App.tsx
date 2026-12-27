@@ -254,6 +254,19 @@ export default function App() {
             label="视频"
             title={ready ? (env!.ffmpeg ?? "未检测到 ffmpeg") : "检测中…"}
           />
+          <Chip
+            ok={ready ? !!env!.gpuActive : null}
+            label={ready && env!.gpuActive ? "GPU" : "CPU"}
+            title={
+              !ready
+                ? "检测中…"
+                : env!.gpuActive
+                  ? "DirectML GPU 推理已启用"
+                  : env!.gpuAvailable
+                    ? "DirectML 可用；高精度模型会自动启用，也可在设置里强制开启"
+                    : "未找到 DirectML.dll，仅使用 CPU"
+            }
+          />
         </div>
         <div className="top-actions">
           <button className="btn primary" onClick={captureRegion} title={hotkeyCapture}>
@@ -353,6 +366,8 @@ export default function App() {
 
         <ResultPanel
           task={current}
+          tasks={tasks}
+          onSelectTask={(id) => setSelected(id)}
           format={settings?.outputFormat ?? "txt"}
           hotkeyCapture={hotkeyCapture}
           hotkeyFullscreen={hotkeyFullscreen}

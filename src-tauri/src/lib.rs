@@ -44,6 +44,11 @@ fn build_env(state: &AppState) -> EnvInfo {
             .lock()
             .map(|w| w.clone())
             .unwrap_or_default(),
+        gpu_available: paths::resources_dir().join("DirectML.dll").is_file(),
+        gpu_active: settings.gpu_enabled() && paths::resources_dir().join("DirectML.dll").is_file(),
+        cpu_cores: model::cpu_cores() as u32,
+        concurrency: settings.resolved_concurrency() as u32,
+        gpu_devices: list_gpu_adapters(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         data_dir: state.data_dir.to_string_lossy().to_string(),
     }
@@ -100,6 +105,11 @@ fn app_env(app: AppHandle, state: State<'_, SharedState>) -> EnvInfo {
         ffmpeg: None,
         download_backend: String::new(),
         hotkey_warnings: Vec::new(),
+        gpu_available: paths::resources_dir().join("DirectML.dll").is_file(),
+        gpu_active: false,
+        cpu_cores: model::cpu_cores() as u32,
+        concurrency: 1,
+        gpu_devices: list_gpu_adapters(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         data_dir: state.data_dir.to_string_lossy().to_string(),
     }
@@ -318,6 +328,7 @@ async fn save_settings(app: AppHandle, state: State<'_, SharedState>, settings: 
         *guard = settings.clone();
     }
     state.reset_engine();
+    state.set_concurrency(settings.resolved_concurrency());
     if let Ok(mut slot) = state.env_cache.lock() {
         *slot = None;
     }
@@ -346,6 +357,79 @@ async fn export_all(state: State<'_, SharedState>, format: String, target: Optio
 
 // ---------------- 截屏 ----------------
 
+/// 枚举系统显示适配器名称（用于让用户选择核显 / 独显）
+fn list_gpu_adapters() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        #[allow(non_snake_case)]
+        struct DisplayDeviceW {
+            cb: u32,
+            device_name: [u16; 32],
+            device_string: [u16; 128],
+            state_flags: u32,
+            device_id: [u16; 128],
+            device_key: [u16; 128],
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn EnumDisplayDevicesW(
+                device: *const u16,
+                dev_num: u32,
+                display_device: *mut DisplayDeviceW,
+                flags: u32,
+            ) -> i32;
+        }
+
+        let mut out: Vec<String> = Vec::new();
+        for i in 0..8u32 {
+            let mut dev = DisplayDeviceW {
+                cb: std::mem::size_of::<DisplayDeviceW>() as u32,
+                device_name: [0; 32],
+                device_string: [0; 128],
+                state_flags: 0,
+                device_id: [0; 128],
+                device_key: [0; 128],
+            };
+            let ok = unsafe { EnumDisplayDevicesW(std::ptr::null(), i, &mut dev, 0) };
+            if ok == 0 {
+                break;
+            }
+            let end = dev.device_string.iter().position(|&c| c == 0).unwrap_or(128);
+            let name = String::from_utf16_lossy(&dev.device_string[..end]);
+            if !name.is_empty() && !out.contains(&name) {
+                out.push(name);
+            }
+        }
+        return out;
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+/// 截屏前隐藏主窗口（避免把自己的界面拍进去）
+fn hide_main_window(app: &AppHandle) -> bool {
+    if let Some(win) = app.get_webview_window("main") {
+        let visible = win.is_visible().unwrap_or(true);
+        if visible {
+            let _ = win.hide();
+            // 等合成器刷新一帧，确保截到的是「没有本程序」的画面
+            std::thread::sleep(std::time::Duration::from_millis(160));
+        }
+        return visible;
+    }
+    false
+}
+
+fn restore_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
 /// 截屏在后台线程完成，避免阻塞界面；完成后在主线程创建遮罩窗口
 fn start_region_capture(app: &AppHandle) -> anyhow::Result<()> {
     if app.get_webview_window("capture").is_some() {
@@ -367,8 +451,18 @@ fn start_region_capture(app: &AppHandle) -> anyhow::Result<()> {
     }
 
 
+    let hide_first = app.state::<SharedState>().settings_snapshot().hide_on_region_capture;
     let app = app.clone();
     std::thread::spawn(move || {
+        if hide_first {
+            let _ = app.run_on_main_thread({
+                let app = app.clone();
+                move || {
+                    hide_main_window(&app);
+                }
+            });
+            std::thread::sleep(std::time::Duration::from_millis(180));
+        }
         let cursor = app.cursor_position().ok().map(|p| (p.x as i32, p.y as i32));
         let capture = formats::screen::capture_monitor_at(cursor).and_then(|shot| {
             let preview = formats::rgba_preview_data_url(&shot.image, 88)
@@ -472,6 +566,9 @@ fn cancel_capture(app: AppHandle, state: State<'_, SharedState>) -> Result<(), S
     if let Some(window) = app.get_webview_window("capture") {
         let _ = window.close();
     }
+    if state.settings_snapshot().hide_on_region_capture {
+        restore_main_window(&app);
+    }
     if let Ok(mut slot) = state.capture.lock() {
         *slot = None;
     }
@@ -535,8 +632,35 @@ fn finish_capture(app: AppHandle, state: State<'_, SharedState>, rect: Option<Re
 
 #[tauri::command]
 async fn capture_fullscreen(app: AppHandle) -> Result<TaskInfo, String> {
+    let state = app.state::<SharedState>();
+    let hide = state.settings_snapshot().hide_on_fullscreen_capture;
+    let hidden = if hide {
+        let app2 = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            hide_main_window(&app2);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        true
+    } else {
+        false
+    };
+
     let cursor = app.cursor_position().ok().map(|p| (p.x as i32, p.y as i32));
-    let shot = formats::screen::capture_monitor_at(cursor).map_err(err_str)?;
+    let shot = match formats::screen::capture_monitor_at(cursor) {
+        Ok(shot) => shot,
+        Err(e) => {
+            if hidden {
+                let app2 = app.clone();
+                let _ = app.run_on_main_thread(move || restore_main_window(&app2));
+            }
+            return Err(err_str(e));
+        }
+    };
+    if hidden {
+        let app2 = app.clone();
+        let _ = app.run_on_main_thread(move || restore_main_window(&app2));
+    }
+
     let rgb = formats::rgba_to_rgb(&shot.image);
     let name = format!("全屏 {}", clock_now());
     create_capture_task(&app, rgb, name).map_err(err_str)
@@ -603,8 +727,17 @@ fn handle_hotkey(app: &AppHandle, shortcut: &str) {
             eprintln!("截图失败: {e:#}");
         }
     } else if pressed == settings.hotkey_fullscreen.trim().to_ascii_lowercase() {
+        let hidden = if settings.hide_on_fullscreen_capture {
+            hide_main_window(app)
+        } else {
+            false
+        };
         let cursor = app.cursor_position().ok().map(|p| (p.x as i32, p.y as i32));
-        match formats::screen::capture_monitor_at(cursor) {
+        let result = formats::screen::capture_monitor_at(cursor);
+        if hidden {
+            restore_main_window(app);
+        }
+        match result {
             Ok(shot) => {
                 let rgb = formats::rgba_to_rgb(&shot.image);
                 let name = format!("全屏 {}", clock_now());

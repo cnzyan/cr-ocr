@@ -153,6 +153,23 @@ pub struct Settings {
     pub theme: String,
     /// 是否同时识别条码/二维码
     pub enable_barcodes: bool,
+    /// GPU 策略: auto（高精度模型时自动开）| on | off
+    pub gpu_mode: String,
+    /// GPU 适配器序号：-1 自动（DirectX 默认适配器），0/1/2 指定
+    pub gpu_device: i32,
+    /// 并发识别任务数：0 = 自动（按 CPU 核心数），1-4 = 手动
+    pub concurrency: u32,
+    /// 框选截屏前隐藏本程序窗口
+    pub hide_on_region_capture: bool,
+    /// 全屏识别前隐藏本程序窗口
+    pub hide_on_fullscreen_capture: bool,
+}
+
+/// 逻辑核心数（上限按 32 处理，避免超大机器开太多会话）
+pub fn cpu_cores() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get().clamp(1, 32))
+        .unwrap_or(4)
 }
 
 impl Default for Settings {
@@ -181,13 +198,48 @@ impl Default for Settings {
             custom_model_dir: String::new(),
             theme: "dark".to_string(),
             enable_barcodes: true,
+            gpu_mode: "auto".to_string(),
+            gpu_device: -1,
+            concurrency: 0,
+            hide_on_region_capture: true,
+            hide_on_fullscreen_capture: true,
         }
     }
 }
 
 impl Settings {
+    /// GPU 是否启用：auto 时高精度（server）模型自动开启
+    pub fn gpu_enabled(&self) -> bool {
+        match self.gpu_mode.as_str() {
+            "on" => true,
+            "off" => false,
+            _ => {
+                let p = self.model_profile.as_str();
+                p == "server" || p == "custom"
+            }
+        }
+    }
+
+    /// 实际并发数：0 表示自动——每 4 个逻辑核心上一个队列，最多 4 个
+    pub fn resolved_concurrency(&self) -> usize {
+        if self.concurrency == 0 {
+            (cpu_cores() / 4).clamp(1, 4)
+        } else {
+            (self.concurrency as usize).clamp(1, 4)
+        }
+    }
+
+    /// 单个会话可用的线程数：总线程控制在核心数附近
+    pub fn session_threads(&self) -> usize {
+        let cores = cpu_cores();
+        (cores / self.resolved_concurrency()).clamp(1, 8)
+    }
+
     pub fn ocr_config(&self) -> crate::ocr::OcrConfig {
         crate::ocr::OcrConfig {
+            use_gpu: self.gpu_enabled(),
+            gpu_device: self.gpu_device,
+            threads: self.session_threads(),
             text_score: self.text_score,
             use_cls: self.use_cls,
             det_limit_side_len: self.det_limit_side_len.clamp(320, 1600),
@@ -210,6 +262,16 @@ pub struct EnvInfo {
     pub download_backend: String,
     /// 启动时快捷键注册失败的原因
     pub hotkey_warnings: Vec<String>,
+    /// DirectML.dll 是否就绪（GPU 可用的前提）
+    pub gpu_available: bool,
+    /// 当前设置下是否会走 GPU
+    pub gpu_active: bool,
+    /// 逻辑核心数
+    pub cpu_cores: u32,
+    /// 当前生效的并发任务数
+    pub concurrency: u32,
+    /// 系统里的显示适配器名称（用于让用户选择 GPU）
+    pub gpu_devices: Vec<String>,
     /// 是否已完成探测（false 表示仍在后台检测，界面显示「检测中」）
     pub probed: bool,
     pub ffmpeg: Option<String>,

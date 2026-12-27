@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">
+<body><section><title><p>FB2 标题</p></title>
+<p>FB2 正文第一段，编号 FB2-2026-1225。</p>
+<p>FB2 正文第二段，验证段落抽取。</p></section></body></FictionBook>

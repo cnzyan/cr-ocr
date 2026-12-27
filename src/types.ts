@@ -58,6 +58,11 @@ export interface EnvInfo {
   downloadBackend: string;
   hotkeyWarnings: string[];
   probed: boolean;
+  gpuAvailable: boolean;
+  gpuActive: boolean;
+  cpuCores: number;
+  concurrency: number;
+  gpuDevices: string[];
   ffmpeg: string | null;
   version: string;
   dataDir: string;
@@ -110,6 +115,11 @@ export interface Settings {
   outputFormat: string;
   saveDir: string;
   enableBarcodes: boolean;
+  gpuMode: "auto" | "on" | "off";
+  gpuDevice: number;
+  concurrency: number;
+  hideOnRegionCapture: boolean;
+  hideOnFullscreenCapture: boolean;
   modelProfile: string;
   customModelDir: string;
   theme: ThemeMode;

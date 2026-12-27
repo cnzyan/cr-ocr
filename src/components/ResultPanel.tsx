@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api } from "../api";
 import { KIND_LABEL, STATUS_LABEL, type OcrUnit, type TaskInfo } from "../types";
@@ -7,19 +7,27 @@ type View = "text" | "overlay" | "lines";
 
 export function ResultPanel({
   task,
+  tasks,
   format,
   hotkeyCapture,
   hotkeyFullscreen,
   onNotify,
+  onSelectTask,
 }: {
   task: TaskInfo | null;
+  tasks: TaskInfo[];
   format: string;
   hotkeyCapture: string;
   hotkeyFullscreen: string;
   onNotify: (msg: string) => void;
+  onSelectTask: (id: string) => void;
 }) {
   const [view, setView] = useState<View>("text");
   const [unitIdx, setUnitIdx] = useState(0);
+  const [findOpen, setFindOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [crossBatch, setCrossBatch] = useState(false);
+  const [activeHit, setActiveHit] = useState(0);
   // 每个单元（图片 / PDF 页 / 视频帧）独立记忆是否按原图排版
   const [layoutUnits, setLayoutUnits] = useState<Set<string>>(new Set());
 
@@ -43,6 +51,16 @@ export function ResultPanel({
     });
   };
 
+  const toggleAllLayout = () => {
+    setLayoutUnits((prev) => {
+      const allOn = units.length > 0 && units.every((u) => prev.has(keyOf(u)));
+      if (allOn) return new Set();
+      const next = new Set(prev);
+      units.forEach((u) => next.add(keyOf(u)));
+      return next;
+    });
+  };
+
   const textOf = (u: OcrUnit) =>
     isLayout(u) ? u.layoutText || plainText(u) : plainText(u);
 
@@ -55,6 +73,50 @@ export function ResultPanel({
 
   const currentText = unit ? textOf(unit) : "";
   const barHits = units.flatMap((u) => u.barcodes ?? []);
+
+  // ---- 查找 ----
+  const needle = query.trim().toLowerCase();
+  const unitTexts = units.map((u) => ({ key: keyOf(u), label: u.label, text: textOf(u) }));
+  const localHits: { unitIndex: number; start: number }[] = [];
+  if (needle) {
+    unitTexts.forEach((ut, unitIndex) => {
+      const lower = ut.text.toLowerCase();
+      let from = 0;
+      while (true) {
+        const at = lower.indexOf(needle, from);
+        if (at < 0) break;
+        localHits.push({ unitIndex, start: at });
+        from = at + needle.length;
+      }
+    });
+  }
+  const batchHits = useMemo(() => {
+    if (!needle || !crossBatch) return [];
+    const out: { taskId: string; taskName: string; label: string; snippet: string }[] = [];
+    for (const t of tasks) {
+      t.result?.units.forEach((u) => {
+        const text = u.layoutText && u.layoutText.length ? u.layoutText : u.lines.map((l) => l.text).join("\n");
+        const lower = text.toLowerCase();
+        const at = lower.indexOf(needle);
+        if (at < 0) return;
+        const snippet = text.slice(Math.max(0, at - 20), Math.min(text.length, at + needle.length + 30)).replace(/\n/g, " ");
+        out.push({ taskId: t.id, taskName: t.name, label: u.label, snippet });
+      });
+    }
+    return out.slice(0, 200);
+  }, [needle, crossBatch, tasks]);
+
+  const totalHits = localHits.length;
+  const gotoHit = (delta: number) => {
+    if (!totalHits) return;
+    const next = (activeHit + delta + totalHits) % totalHits;
+    setActiveHit(next);
+    const hit = localHits[next];
+    if (hit && hit.unitIndex !== unitIdx) setUnitIdx(hit.unitIndex);
+    requestAnimationFrame(() => {
+      document.getElementById(`hit-${next}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+    });
+  };
   const layoutList = units.filter((u) => isLayout(u)).map((u) => u.index);
   const layoutCount = layoutList.length;
 
@@ -138,6 +200,21 @@ export function ResultPanel({
           >
             排版
           </button>
+          <button
+            className={`btn tiny ${units.length > 0 && units.every((u) => isLayout(u)) ? "primary" : ""}`}
+            onClick={toggleAllLayout}
+            title="一键对所有页/帧开启或关闭排版"
+            disabled={!units.length}
+          >
+            全排
+          </button>
+          <button
+            className={`btn tiny ghost ${findOpen ? "primary" : ""}`}
+            onClick={() => setFindOpen((v) => !v)}
+            title="查找（支持跨页与全部分批结果）"
+          >
+            🔍
+          </button>
           <button className="btn tiny" onClick={() => copy(view === "text" ? allText : currentText)}>
             复制
           </button>
@@ -180,6 +257,68 @@ export function ResultPanel({
         </div>
       )}
 
+      {findOpen && (
+        <div className="find-panel">
+          <div className="find-row">
+            <input
+              className="find-input"
+              autoFocus
+              placeholder={crossBatch ? "在所有任务结果中查找…" : "在当前任务的页/帧中查找…"}
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setActiveHit(0);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  gotoHit(e.shiftKey ? -1 : 1);
+                }
+                if (e.key === "Escape") setFindOpen(false);
+              }}
+            />
+            <span className="find-count">
+              {needle ? (totalHits ? `${Math.min(activeHit + 1, totalHits)}/${totalHits}` : "0/0") : ""}
+            </span>
+            <button className="btn tiny ghost" onClick={() => gotoHit(-1)} disabled={!totalHits} title="上一个 (Shift+Enter)">
+              ↑
+            </button>
+            <button className="btn tiny ghost" onClick={() => gotoHit(1)} disabled={!totalHits} title="下一个 (Enter)">
+              ↓
+            </button>
+            <label className="find-scope">
+              <input
+                type="checkbox"
+                checked={crossBatch}
+                onChange={(e) => setCrossBatch(e.target.checked)}
+              />
+              全部分批
+            </label>
+            <button className="btn tiny ghost" onClick={() => setFindOpen(false)} title="关闭 (Esc)">
+              ✕
+            </button>
+          </div>
+
+          {crossBatch && needle && (
+            <div className="find-results">
+              {batchHits.length === 0 && <div className="muted">没有匹配</div>}
+              {batchHits.map((hit, i) => (
+                <button
+                  key={i}
+                  className="find-result"
+                  onClick={() => onSelectTask(hit.taskId)}
+                  title="点击切换到该任务"
+                >
+                  <span className="find-file">{hit.taskName}</span>
+                  <span className="muted">{hit.label}</span>
+                  <span className="find-snippet">{hit.snippet}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="detail-body">
         {task.status === "failed" && (
           <div className="alert error">{task.message ?? "识别失败"}</div>
@@ -219,7 +358,9 @@ export function ResultPanel({
                       排版
                     </button>
                   </div>
-                  <pre className="text-pre">{textOf(u) || "（无文字）"}</pre>
+                  <pre className="text-pre">
+                    {renderHighlighted(textOf(u) || "（无文字）", needle, u.index, localHits, activeHit)}
+                  </pre>
                 </div>
               ))}
               {!units.length && <div className="muted">该任务没有识别结果</div>}
@@ -260,6 +401,43 @@ export function ResultPanel({
       </div>
     </section>
   );
+}
+
+/** 把文本里的命中片段包成 <mark>，并给当前命中加 id 以便滚动定位 */
+function renderHighlighted(
+  text: string,
+  needle: string,
+  unitIndex: number,
+  hits: { unitIndex: number; start: number }[],
+  activeHit: number,
+) {
+  if (!needle) return text;
+  const lower = text.toLowerCase();
+  const base = hits.findIndex((h) => h.unitIndex === unitIndex);
+  const nodes: React.ReactNode[] = [];
+  let from = 0;
+  let k = 0;
+  while (true) {
+    const at = lower.indexOf(needle, from);
+    if (at < 0) {
+      nodes.push(text.slice(from));
+      break;
+    }
+    if (at > from) nodes.push(text.slice(from, at));
+    const global = base < 0 ? -1 : base + k;
+    nodes.push(
+      <mark
+        key={`${at}-${k}`}
+        id={global >= 0 ? `hit-${global}` : undefined}
+        className={global === activeHit ? "hit active" : "hit"}
+      >
+        {text.slice(at, at + needle.length)}
+      </mark>,
+    );
+    from = at + needle.length;
+    k += 1;
+  }
+  return nodes;
 }
 
 function plainText(unit: OcrUnit) {
