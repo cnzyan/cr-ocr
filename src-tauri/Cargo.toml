@@ -1,7 +1,7 @@
 [package]
 name = "cr-ocr"
-version = "0.6.9"
-license = "MIT-NC"
+version = "0.6.10"
+license = "LicenseRef-MITNC-1.1"
 description = "本地离线 OCR 工具 (Tauri + RapidOCR)"
 authors = ["cr-ocr"]
 edition = "2021"

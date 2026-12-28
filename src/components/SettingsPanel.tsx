@@ -659,7 +659,7 @@ export function SettingsPanel({
                   </button>
                 </span>
                 <span className="about-key">许可证</span>
-                <span>MIT-NC License（No Claude：禁止用于 AI 训练/助手）</span>
+                <span>MITNC-1.1（MIT + No Capture，非 OSI 开源）</span>
                 <span className="about-key">技术栈</span>
                 <span>Rust · Tauri 2 · RapidOCR (PP-OCRv4) · ONNX Runtime · pdfium · rxing</span>
                 <span className="about-key">数据目录</span>

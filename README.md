@@ -123,8 +123,8 @@ cargo test --test ocr_smoke -- --nocapture   # 查看逐行识别结果
 ## 关于
 
 - 作者：CrazYan · cnzyan@qq.com
-- 版本：0.6.9（程序内「设置 → 关于」可查看，顶栏也显示）
-- 许可证：MIT-NC（MIT No Claude）——MIT 条款 + 禁止将本软件（含源码、文档、模型、衍生作品）用于 Anthropic Claude 或其他 AI 助手/编码代理，也禁止用于训练、微调或评估任何机器学习模型；此类使用需事先获得作者书面许可。见 [LICENSE](LICENSE)
+- 版本：0.6.10（程序内「设置 → 关于」可查看，顶栏也显示）
+- 许可证：**MITNC-1.1（MIT + No Capture）**，SPDX `LicenseRef-MITNC-1.1`。这是源码可见许可证，**不是 OSI 开源许可**：在 MIT 授权之上，明确保留文本与数据挖掘权，禁止「Excluded Party」（对公开模型设置非对称研究限制，或以邀请制/审核制独占方式对外提供前沿能力的一方）及其受控集团、代理与托管中间商抓取、摄取、训练、微调、蒸馏、评测或使用本作品及其衍生数据集；MIT 其余条款与免责声明不变。完整条款见 [LICENSE](LICENSE)。
 
 ### 隐私
 
