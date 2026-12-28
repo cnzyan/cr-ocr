@@ -128,10 +128,15 @@ impl AppState {
 }
 
 fn load_settings(path: &Path) -> Settings {
-    std::fs::read_to_string(path)
+    let mut settings = std::fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str::<Settings>(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // 旧版本默认 736 会明显丢小字（表格里的房间号/床位号），自动迁移到 1280
+    if settings.det_limit_type == "max" && settings.det_limit_side_len < 960 {
+        settings.det_limit_side_len = 1280;
+    }
+    settings
 }
 
 pub fn save_settings(path: &Path, settings: &Settings) -> Result<()> {
@@ -524,6 +529,62 @@ pub fn export_task(
 }
 
 pub fn export_all(state: &AppState, format: &str, target: Option<String>) -> Result<String> {
+    let ext = normalize_format(format);
+
+    // 目标目录：显式指定 > 设置里的导出目录 > 首个任务的所在目录 > 数据目录
+    let settings = state.settings_snapshot();
+    let dir: PathBuf = if let Some(t) = &target {
+        PathBuf::from(t)
+    } else if !settings.save_dir.trim().is_empty() {
+        PathBuf::from(settings.save_dir.trim())
+    } else {
+        let first = state
+            .tasks
+            .lock()
+            .ok()
+            .and_then(|t| t.iter().find(|x| !x.path.is_empty()).map(|x| x.path.clone()));
+        match first.and_then(|p| Path::new(&p).parent().map(|d| d.to_path_buf())) {
+            Some(d) => d,
+            None => PathBuf::from(&state.data_dir),
+        }
+    };
+    std::fs::create_dir_all(&dir).ok();
+
+    // 逐文件导出（每张图/每个文档一个文件），便于直接分发
+    let tasks: Vec<TaskInfo> = state
+        .tasks
+        .lock()
+        .map(|t| t.iter().filter(|x| x.result.is_some()).cloned().collect())
+        .unwrap_or_default();
+    if tasks.is_empty() {
+        return Err(anyhow!("没有可导出的结果"));
+    }
+
+    let mut written = 0usize;
+    for task in &tasks {
+        let Some(result) = task.result.as_ref() else { continue };
+        let content = render(&task.name, result, format, &[]);
+        let stem = if task.path.is_empty() {
+            format!("截图-{}", task.created_at)
+        } else {
+            Path::new(&task.path)
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "ocr".to_string())
+        };
+        let mut out = dir.join(format!("{stem}.ocr.{ext}"));
+        let mut n = 1;
+        while out.exists() {
+            out = dir.join(format!("{stem}.ocr-{n}.{ext}"));
+            n += 1;
+        }
+        std::fs::write(&out, content)?;
+        written += 1;
+    }
+    Ok(format!("{}\n共导出 {written} 个文件", dir.display()))
+}
+
+fn _merged_export_all(state: &AppState, format: &str, target: Option<String>) -> Result<String> {
     let tasks: Vec<TaskInfo> = {
         let guard = state.tasks.lock().map_err(|_| anyhow!("任务状态锁定失败"))?;
         guard.iter().filter(|t| t.result.is_some()).cloned().collect()

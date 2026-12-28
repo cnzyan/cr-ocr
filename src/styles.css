@@ -243,7 +243,9 @@ textarea {
   flex: 1;
   display: grid;
   grid-template-columns: 132px minmax(320px, 1fr) 6px 520px;
+  grid-template-rows: minmax(0, 1fr);
   min-height: 0;
+  overflow: hidden;
 }
 
 .rail {

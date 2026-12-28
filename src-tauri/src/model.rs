@@ -179,7 +179,7 @@ impl Default for Settings {
         Self {
             text_score: 0.5,
             use_cls: true,
-            det_limit_side_len: 960,
+            det_limit_side_len: 1280,
             det_limit_type: "max".to_string(),
             det_box_thresh: 0.5,
             det_unclip_ratio: 1.6,

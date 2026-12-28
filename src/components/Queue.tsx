@@ -81,9 +81,14 @@ export function Queue({
             <div className="row-actions" onClick={(e) => e.stopPropagation()}>
               {(task.status === "pending" ||
                 task.status === "failed" ||
-                task.status === "canceled") && (
-                <button className="btn tiny primary" onClick={() => onStart(task.id)}>
-                  开始
+                task.status === "canceled" ||
+                task.status === "done") && (
+                <button
+                  className="btn tiny primary"
+                  onClick={() => onStart(task.id)}
+                  title={task.status === "done" ? "重新识别该文件" : "开始识别"}
+                >
+                  {task.status === "done" ? "重识别" : "开始"}
                 </button>
               )}
               {task.status === "running" && (
