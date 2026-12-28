@@ -7,16 +7,25 @@ use std::sync::{Mutex, OnceLock};
 static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 static LOCK: Mutex<()> = Mutex::new(());
 
+/// 单文件上限 512KB，保留一个备份，日志总量 ≤ 1MB
+const MAX_FILE: u64 = 512 * 1024;
+
 pub fn init(data_dir: &std::path::Path) {
     let path = data_dir.join("crocr.log");
     let _ = LOG_PATH.set(path.clone());
-    // 超过 2MB 先截断
-    if let Ok(meta) = std::fs::metadata(&path) {
-        if meta.len() > 2 * 1024 * 1024 {
-            let _ = std::fs::write(&path, b"");
-        }
-    }
+    rotate_if_needed(&path);
     log("==== CrOCR 启动 ====");
+}
+
+/// 超过 512KB 时把 crocr.log 改名为 crocr.log.1（覆盖旧备份），保证总量不超过 1MB
+fn rotate_if_needed(path: &std::path::Path) {
+    let Ok(meta) = std::fs::metadata(path) else { return };
+    if meta.len() < MAX_FILE {
+        return;
+    }
+    let backup = path.with_extension("log.1");
+    let _ = std::fs::remove_file(&backup);
+    let _ = std::fs::rename(path, &backup);
 }
 
 pub fn log(msg: &str) {
@@ -25,6 +34,7 @@ pub fn log(msg: &str) {
         return;
     };
     let _guard = LOCK.lock();
+    rotate_if_needed(path);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let (h, m, s) = local_hms();
         let _ = writeln!(f, "[{h:02}:{m:02}:{s:02}] {msg}");
@@ -78,4 +88,13 @@ macro_rules! logln {
     ($($arg:tt)*) => {
         $crate::logging::log(&format!($($arg)*))
     };
+}
+
+/// 读取日志末尾 n 行（供界面「导出日志」使用）
+pub fn tail(n: usize) -> Vec<String> {
+    let Some(path) = LOG_PATH.get() else { return Vec::new() };
+    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    let all: Vec<&str> = text.lines().collect();
+    let start = all.len().saturating_sub(n);
+    all[start..].iter().map(|s| s.to_string()).collect()
 }

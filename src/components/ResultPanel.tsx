@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api } from "../api";
 import { KIND_LABEL, STATUS_LABEL, type OcrUnit, type TaskInfo } from "../types";
@@ -13,9 +13,17 @@ export function ResultPanel({
   hotkeyFullscreen,
   onNotify,
   onSelectTask,
+  doneCount,
+  onExportAll,
+  appVersion,
+  diagSettings,
 }: {
   task: TaskInfo | null;
   tasks: TaskInfo[];
+  doneCount: number;
+  appVersion: string;
+  diagSettings: Record<string, unknown>;
+  onExportAll: () => void | Promise<void>;
   format: string;
   hotkeyCapture: string;
   hotkeyFullscreen: string;
@@ -230,8 +238,58 @@ export function ResultPanel({
           <button className="btn tiny" onClick={() => copy(view === "text" ? allText : currentText)}>
             复制
           </button>
-          <button className="btn tiny" onClick={doExport} disabled={!task.result}>
+          <button className="btn tiny" onClick={doExport} disabled={!task.result} title="仅导出当前文件">
             导出 {format.toUpperCase()}
+          </button>
+          <button
+            className="btn tiny"
+            onClick={() => void onExportAll()}
+            disabled={!doneCount}
+            title={`把所有已完成结果逐个导出为 ${format.toUpperCase()}（共 ${doneCount} 个）`}
+          >
+            导出全部{doneCount ? ` (${doneCount})` : ""}
+          </button>
+          <button
+            className="btn tiny ghost"
+            onClick={async () => {
+              if (!unit) return;
+              let det: unknown = null;
+              try {
+                det = await api.ocrStats();
+              } catch {
+                det = null;
+              }
+              const dump = {
+                task: task.name,
+                version: appVersion,
+                settings: diagSettings,
+                det,
+                unit: unit.label,
+                size: [unit.width, unit.height],
+                lineCount: unit.lines.length,
+                lines: unit.lines.map((l) => ({ text: l.text, score: l.score, poly: l.polygon })),
+              };
+              void copy(JSON.stringify(dump, null, 1));
+            }}
+            title="复制当前页全部识别行的文本、置信度与坐标（排障用）"
+            disabled={!unit}
+          >
+            诊断
+          </button>
+          <button
+            className="btn tiny ghost"
+            onClick={async () => {
+              try {
+                const lines = await api.logTail(300);
+                await copy(lines.join("\n"));
+                onNotify("已复制最近 300 行日志（含 [det]/[rec] 丢弃记录）");
+              } catch (err) {
+                onNotify(`读取日志失败: ${err}`);
+              }
+            }}
+            title="复制最近日志，排查漏识别用"
+          >
+            日志
           </button>
           <button
             className="btn tiny ghost"
@@ -370,26 +428,12 @@ export function ResultPanel({
                 </div>
               </div>
             )}
-            <div className={`text-blocks ${units.length > 1 ? "with-pager" : ""}`}>
-              {unit && (
-                <div className={`text-block ${isLayout(unit) ? "laid" : ""}`}>
-                  <div className="text-block-head">
-                    <span className="muted">{units.length > 1 ? unit.label : "识别文本"}</span>
-                    <button
-                      className={`btn tiny ${isLayout(unit) ? "primary" : "ghost"}`}
-                      onClick={() => toggleLayout(unit)}
-                      title={isLayout(unit) ? "点击关闭排版" : "点击按原图排版"}
-                    >
-                      排版
-                    </button>
-                  </div>
-                  <pre className="text-pre">
-                    {renderHighlighted(textOf(unit) || "（无文字）", needle, unit.index, localHits, activeHit)}
-                  </pre>
-                </div>
-              )}
-              {!units.length && <div className="muted">该任务没有识别结果</div>}
-            </div>
+            <textarea
+              className={`text-view ${isLayout(unit ?? ({} as OcrUnit)) ? "laid" : ""}`}
+              readOnly
+              spellCheck={false}
+              value={unit ? textOf(unit) : ""}
+            />
 
             {units.length > 1 && (
               <div className="pager">
@@ -450,43 +494,6 @@ export function ResultPanel({
       </div>
     </section>
   );
-}
-
-/** 把文本里的命中片段包成 <mark>，并给当前命中加 id 以便滚动定位 */
-function renderHighlighted(
-  text: string,
-  needle: string,
-  unitIndex: number,
-  hits: { unitIndex: number; start: number }[],
-  activeHit: number,
-) {
-  if (!needle) return text;
-  const lower = text.toLowerCase();
-  const base = hits.findIndex((h) => h.unitIndex === unitIndex);
-  const nodes: React.ReactNode[] = [];
-  let from = 0;
-  let k = 0;
-  while (true) {
-    const at = lower.indexOf(needle, from);
-    if (at < 0) {
-      nodes.push(text.slice(from));
-      break;
-    }
-    if (at > from) nodes.push(text.slice(from, at));
-    const global = base < 0 ? -1 : base + k;
-    nodes.push(
-      <mark
-        key={`${at}-${k}`}
-        id={global >= 0 ? `hit-${global}` : undefined}
-        className={global === activeHit ? "hit active" : "hit"}
-      >
-        {text.slice(at, at + needle.length)}
-      </mark>,
-    );
-    from = at + needle.length;
-    k += 1;
-  }
-  return nodes;
 }
 
 function plainText(unit: OcrUnit) {

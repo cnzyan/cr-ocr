@@ -129,6 +129,26 @@ fn app_env(app: AppHandle, state: State<'_, SharedState>) -> EnvInfo {
 // ---------------- 模型档案 ----------------
 
 #[tauri::command]
+fn log_tail(lines: Option<usize>) -> Vec<String> {
+    logging::tail(lines.unwrap_or(200))
+}
+
+/// 最近一次识别的检测统计（检出框数、被阈值丢弃的行），供「诊断」按钮使用
+#[tauri::command]
+fn ocr_stats() -> serde_json::Value {
+    match ocr::engine::last_stats() {
+        Some((boxes, dropped)) => serde_json::json!({
+            "detBoxes": boxes,
+            "dropped": dropped
+                .into_iter()
+                .map(|(t, s)| serde_json::json!({ "text": t, "score": s }))
+                .collect::<Vec<_>>(),
+        }),
+        None => serde_json::json!(null),
+    }
+}
+
+#[tauri::command]
 fn list_models(state: State<'_, SharedState>) -> Vec<models::ModelProfile> {
     let settings = state.settings_snapshot();
     models::list(&state.data_dir, &settings.custom_model_dir)
@@ -873,6 +893,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_env,
+            log_tail,
+            ocr_stats,
             list_models,
             download_models,
             download_component,

@@ -33,9 +33,13 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   // 结果栏宽度（可拖动分隔线调整，记忆到 localStorage）
+  const clampDetail = (w: number) => {
+    const max = Math.max(320, Math.min(window.innerWidth - 700, Math.floor(window.innerWidth * 0.55)));
+    return Math.round(Math.min(Math.max(w, 320), max));
+  };
   const [detailWidth, setDetailWidth] = useState<number>(() => {
     const saved = Number(window.localStorage.getItem("crocr.detailWidth"));
-    return Number.isFinite(saved) && saved >= 320 ? saved : 520;
+    return clampDetail(Number.isFinite(saved) && saved >= 320 ? saved : 520);
   });
   const resizing = useRef(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -45,6 +49,14 @@ export default function App() {
   const hotkeyCapture = settings?.hotkeyCapture ?? "Alt+Shift+A";
   const hotkeyFullscreen = settings?.hotkeyFullscreen ?? "Alt+Shift+Q";
   const MODES = useMemo(() => modes(hotkeyCapture, hotkeyFullscreen), [hotkeyCapture, hotkeyFullscreen]);
+
+  useEffect(() => {
+    const onResize = () => setDetailWidth((w) => clampDetail(w));
+    window.addEventListener("resize", onResize);
+    onResize();
+    return () => window.removeEventListener("resize", onResize);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     applyTheme(themeMode);
@@ -321,10 +333,7 @@ export default function App() {
         </div>
       </header>
 
-      <main
-        className="workspace"
-        style={{ gridTemplateColumns: `132px minmax(320px, 1fr) 6px ${detailWidth}px` }}
-      >
+      <main className="workspace">
         <nav className="rail">
           {MODES.map((m) => (
             <button
@@ -386,22 +395,6 @@ export default function App() {
               <button className="btn tiny" onClick={() => api.cancelAll()}>
                 全部取消
               </button>
-              <button
-                className="btn tiny"
-                disabled={!stats.done}
-                onClick={async () => {
-                  try {
-                    const fmt = settings?.outputFormat ?? "txt";
-                    const path = await api.exportAll(fmt, null);
-                    notify(`已批量导出 ${stats.done} 个结果: ${path}`);
-                  } catch (err) {
-                    notify(`批量导出失败: ${err}`);
-                  }
-                }}
-                title={`把全部已完成结果合并导出为 ${(settings?.outputFormat ?? "txt").toUpperCase()}`}
-              >
-                导出全部
-              </button>
               <button className="btn tiny ghost" onClick={() => api.removeFinished()}>
                 清理已完成
               </button>
@@ -429,9 +422,7 @@ export default function App() {
             let latest = detailWidth;
             const onMove = (ev: MouseEvent) => {
               if (!resizing.current) return;
-              latest = Math.round(
-                Math.min(Math.max(window.innerWidth - ev.clientX, 320), window.innerWidth - 640),
-              );
+              latest = clampDetail(window.innerWidth - ev.clientX);
               setDetailWidth(latest);
             };
             const onUp = () => {
@@ -446,15 +437,49 @@ export default function App() {
           title="拖动调整结果栏宽度"
         />
 
+        <div
+          style={{
+            flex: `0 0 ${detailWidth}px`,
+            minWidth: 320,
+            maxWidth: "45vw",
+            display: "flex",
+            flexDirection: "column",
+            minHeight: 0,
+            overflow: "hidden",
+          }}
+        >
         <ResultPanel
           task={current}
           tasks={tasks}
+          doneCount={stats.done}
+          appVersion={env?.version ?? "?"}
+          diagSettings={{
+            modelProfile: settings?.modelProfile,
+            gpuMode: settings?.gpuMode,
+            textScore: settings?.textScore,
+            detBoxThresh: settings?.detBoxThresh,
+            detLimitType: settings?.detLimitType,
+            detLimitSideLen: settings?.detLimitSideLen,
+            maxSideLen: settings?.maxSideLen,
+            concurrency: env?.concurrency,
+            gpuActive: env?.gpuActive,
+          }}
+          onExportAll={async () => {
+            try {
+              const fmt = settings?.outputFormat ?? "txt";
+              const path = await api.exportAll(fmt, null);
+              notify(`已批量导出 ${stats.done} 个结果: ${path}`);
+            } catch (err) {
+              notify(`批量导出失败: ${err}`);
+            }
+          }}
           onSelectTask={(id) => setSelected(id)}
           format={settings?.outputFormat ?? "txt"}
           hotkeyCapture={hotkeyCapture}
           hotkeyFullscreen={hotkeyFullscreen}
           onNotify={notify}
         />
+        </div>
       </main>
 
       {settingsOpen && settings && (

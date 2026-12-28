@@ -40,6 +40,11 @@ export const api = {
 
   applyHotkeys: () => invoke<string[]>("apply_hotkeys"),
 
+  logTail: (lines: number) => invoke<string[]>("log_tail", { lines }),
+
+  ocrStats: () =>
+    invoke<{ detBoxes: number; dropped: { text: string; score: number }[] } | null>("ocr_stats"),
+
   listModels: () => invoke<ModelProfile[]>("list_models"),
   downloadModels: (profile: string) => invoke<void>("download_models", { profile }),
   downloadComponent: (id: string) => invoke<void>("download_component", { id }),

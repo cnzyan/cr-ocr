@@ -25,6 +25,8 @@ pub struct OcrConfig {
     pub det_unclip_ratio: f32,
     pub max_side_len: u32,
     pub min_height: u32,
+    /// 检测是否做多尺度补检（更慢一点，但小字/表格单元格召回更好）
+    pub multi_scale_det: bool,
     pub width_height_ratio: f32,
     pub threads: usize,
     /// 是否使用 DirectML（GPU）推理
@@ -46,6 +48,7 @@ impl Default for OcrConfig {
             det_unclip_ratio: 1.6,
             max_side_len: 2000,
             min_height: 30,
+            multi_scale_det: false,
             width_height_ratio: 8.0,
             threads: 0,
             use_gpu: false,
@@ -72,6 +75,15 @@ pub struct OcrEngine {
 }
 
 /// 全局共享的 ONNX Runtime 环境（动态加载 DLL，只初始化一次）
+/// 最近一次识别的统计（检出框数 / 被阈值丢弃的行），供界面诊断使用
+pub static LAST_STATS: std::sync::Mutex<Option<(usize, Vec<(String, f32)>)>> =
+    std::sync::Mutex::new(None);
+
+/// 最近一次识别的检测统计：检出框数 + 被分数阈值丢弃的候选行
+pub fn last_stats() -> Option<(usize, Vec<(String, f32)>)> {
+    LAST_STATS.lock().ok().and_then(|g| g.clone())
+}
+
 pub fn shared_environment() -> Result<&'static Environment> {
     use std::sync::OnceLock;
     static ENV: OnceLock<Result<&'static Environment, String>> = OnceLock::new();
@@ -174,7 +186,9 @@ impl OcrEngine {
             preload_directml(cfg.directml_dir.as_deref());
         }
 
-        let det = build_session(env, &det_path, threads, cfg.use_gpu, cfg.gpu_device)
+        // 检测（DB 检测头）固定用 CPU：DirectML 的数值差异会让临界小框（表格里的
+        // 姓名/单字符）随机消失；识别/方向分类仍走 GPU，速度优势保留。
+        let det = build_session(env, &det_path, threads, false, cfg.gpu_device)
             .context("加载检测模型失败")?;
         let rec = build_session(env, &rec_path, threads, cfg.use_gpu, cfg.gpu_device)
             .context("加载识别模型失败")?;
@@ -227,7 +241,39 @@ impl OcrEngine {
         let (w, h) = (work.width(), work.height());
 
         // 3) 检测
-        let boxes = self.detect(&work)?;
+        let mut boxes = self.detect(&work)?;
+        crate::logln!(
+            "[det] 主检测 {}x{}（上限 {}）→ {} 框",
+            work.width(),
+            work.height(),
+            self.cfg.det_limit_side_len,
+            boxes.len()
+        );
+        // 多尺度补检：放大 1.5 倍、且不受 det_limit_side_len 限制再检测一次。
+        // DB 检测头对小字（表格里的姓名/单字符）在 1280 下响应不稳定，放大后召回明显更好。
+        if self.cfg.multi_scale_det && work.width().min(work.height()) >= 200 {
+            let sw = ((work.width() as f32 * 1.5) as u32).max(1);
+            let sh = ((work.height() as f32 * 1.5) as u32).max(1);
+            let scaled = imageops::resize_rgb(&work, sw, sh);
+            let native = sw.max(sh) as f32;
+            if let Ok(more) = self.detect_at(&scaled, native) {
+                crate::logln!("[det] 补检 {}x{} → {} 框", sw, sh, more.len());
+                let mut added = 0usize;
+                for quad in more {
+                    let mut q = quad;
+                    for pt in q.iter_mut() {
+                        pt.0 /= 1.5;
+                        pt.1 /= 1.5;
+                    }
+                    if !overlaps_existing(&boxes, &q) {
+                        boxes.push(q);
+                        added += 1;
+                    }
+                }
+                crate::logln!("[det] 补检新增 {} 框，合并后 {} 框", added, boxes.len());
+                sort_boxes(&mut boxes);
+            }
+        }
         if boxes.is_empty() {
             return Ok(Vec::new());
         }
@@ -254,7 +300,43 @@ impl OcrEngine {
                 eprintln!("[dbg] quad{} {:?}", i, q);
             }
         }
-        let results = self.recognize_crops(&crops)?;
+        let mut results = self.recognize_crops(&crops)?;
+
+        // 低分补救：表格里的短单元格（姓名/单字）常被 DB 框切掉边缘，
+        // 识别出来只剩一两个字、分数被阈值挡掉。这里把框外扩一点重新裁一次再识别，
+        // 取两次里分数高的结果。只对低分框做，代价很小。
+        let weak: Vec<usize> = results
+            .iter()
+            .enumerate()
+            .filter(|(_, (t, s))| s < &self.cfg.text_score || t.trim().is_empty())
+            .map(|(i, _)| i)
+            .collect();
+        if !weak.is_empty() {
+            let mut retry_crops = Vec::with_capacity(weak.len());
+            for &i in &weak {
+                retry_crops.push(crop_expanded(&work, &boxes[i], 0.15, 0.18));
+            }
+            if let Ok(retried) = self.recognize_crops(&retry_crops) {
+                let mut recovered = 0usize;
+                for (k, (text, score)) in retried.into_iter().enumerate() {
+                    let i = weak[k];
+                    if score > results[i].1 && !text.trim().is_empty() {
+                        crate::logln!(
+                            "[rec] 补救 {:.1}% -> {:.1}% {:?}",
+                            results[i].1 * 100.0,
+                            score * 100.0,
+                            text
+                        );
+                        results[i] = (text, score);
+                        recovered += 1;
+                    }
+                }
+                if recovered > 0 {
+                    crate::logln!("[rec] 低分补救成功 {}/{}", recovered, weak.len());
+                }
+            }
+        }
+
         if std::env::var_os("CR_OCR_DEBUG").is_some() {
             for r in &results {
                 eprintln!("[dbg] rec '{:?}' score={:.3}", r.0, r.1);
@@ -262,9 +344,17 @@ impl OcrEngine {
         }
 
         // 7) 坐标还原到原图
+        let mut dropped_sink: Vec<(String, f32)> = Vec::new();
         let mut lines = Vec::new();
         for (quad, (text, score)) in boxes.iter().zip(results.into_iter()) {
             if text.trim().is_empty() || score < self.cfg.text_score {
+                dropped_sink.push((text.clone(), score));
+                crate::logln!(
+                    "[rec] 丢弃 {:.1}% {:?}（阈值 {:.2}）",
+                    score * 100.0,
+                    text,
+                    self.cfg.text_score
+                );
                 continue;
             }
             let mut poly = Vec::with_capacity(8);
@@ -277,6 +367,9 @@ impl OcrEngine {
             lines.push(TextLine { text, score, polygon: poly });
         }
 
+        if let Ok(mut slot) = LAST_STATS.lock() {
+            *slot = Some((boxes.len(), dropped_sink));
+        }
         let _ = (w, h);
         Ok(lines)
     }
@@ -297,8 +390,14 @@ impl OcrEngine {
     }
 
     fn detect(&mut self, img: &RgbImage) -> Result<Vec<[Pt; 4]>> {
-        let (w, h) = (img.width() as f32, img.height() as f32);
         let limit = self.cfg.det_limit_side_len as f32;
+        self.detect_at(img, limit)
+    }
+
+    /// limit 为送进检测网络的长边上限：补检时必须显式放大，
+    /// 否则会被 det_limit_side_len 再缩回去，等于没做。
+    fn detect_at(&mut self, img: &RgbImage, limit: f32) -> Result<Vec<[Pt; 4]>> {
+        let (w, h) = (img.width() as f32, img.height() as f32);
         let ratio = if self.cfg.det_limit_type == "min" {
             // 短边不足则放大
             if w.min(h) < limit {
@@ -456,6 +555,19 @@ impl OcrEngine {
     }
 }
 
+/// 与已有框中心点接近即视为重复
+fn overlaps_existing(existing: &[[Pt; 4]], cand: &[Pt; 4]) -> bool {
+    let cx = (cand[0].0 + cand[2].0) / 2.0;
+    let cy = (cand[0].1 + cand[2].1) / 2.0;
+    existing.iter().any(|q| {
+        let ex = (q[0].0 + q[2].0) / 2.0;
+        let ey = (q[0].1 + q[2].1) / 2.0;
+        let w = (q[1].0 - q[0].0).abs().max(cand[1].0 - cand[0].0).max(8.0);
+        let h = (q[3].1 - q[0].1).abs().max(cand[3].1 - cand[0].1).max(8.0);
+        (cx - ex).abs() < w * 0.5 && (cy - ey).abs() < h * 0.5
+    })
+}
+
 fn ort_err(e: impl std::fmt::Display) -> anyhow::Error {
     anyhow!("ONNX Runtime 错误: {e}")
 }
@@ -545,6 +657,31 @@ fn sort_boxes(boxes: &mut Vec<[Pt; 4]>) {
             }
         }
     }
+}
+
+/// 把框按比例外扩后矩形裁剪（低分补救用：把被切掉的字边补回来）
+fn crop_expanded(img: &RgbImage, quad: &[Pt; 4], dx: f32, dy: f32) -> RgbImage {
+    let mut x0 = f32::MAX;
+    let mut y0 = f32::MAX;
+    let mut x1 = f32::MIN;
+    let mut y1 = f32::MIN;
+    for p in quad {
+        x0 = x0.min(p.0);
+        y0 = y0.min(p.1);
+        x1 = x1.max(p.0);
+        y1 = y1.max(p.1);
+    }
+    let w = (x1 - x0).max(1.0);
+    let h = (y1 - y0).max(1.0);
+    let ex = (w * dx).max(2.0);
+    let ey = (h * dy).max(2.0);
+    let cx0 = (x0 - ex).max(0.0) as u32;
+    let cy0 = (y0 - ey).max(0.0) as u32;
+    let cx1 = ((x1 + ex).min(img.width() as f32)) as u32;
+    let cy1 = ((y1 + ey).min(img.height() as f32)) as u32;
+    let cw = cx1.saturating_sub(cx0).max(1);
+    let ch = cy1.saturating_sub(cy0).max(1);
+    image::imageops::crop_imm(img, cx0, cy0, cw, ch).to_image()
 }
 
 /// 对应 get_rotate_crop_image：透视裁剪，竖排文本旋转 90°
