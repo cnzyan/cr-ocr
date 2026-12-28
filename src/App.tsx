@@ -14,9 +14,11 @@ function modes(hotkeyCapture: string, hotkeyFullscreen: string) {
   return [
     { key: "all" as const, label: "全部", hint: "图片 / PDF / OFD / 视频" },
     { key: "image" as const, label: "图片", hint: "png jpg webp bmp tiff gif" },
-    { key: "pdf" as const, label: "PDF", hint: "整册逐页识别" },
-    { key: "ofd" as const, label: "OFD", hint: "国标版式文档" },
-    { key: "doc" as const, label: "文档", hint: "epub mobi fb2 cbz xps ps" },
+    {
+      key: "doc" as const,
+      label: "文档",
+      hint: "PDF / OFD / epub / mobi / fb2 / cbz / xps / ps",
+    },
     { key: "video" as const, label: "视频", hint: "逐帧识别，可忽略近似帧" },
     { key: "capture" as const, label: "截屏", hint: `${hotkeyCapture} 框选 · ${hotkeyFullscreen} 全屏` },
   ];
@@ -30,6 +32,12 @@ export default function App() {
   const [env, setEnv] = useState<EnvInfo | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
+  // 结果栏宽度（可拖动分隔线调整，记忆到 localStorage）
+  const [detailWidth, setDetailWidth] = useState<number>(() => {
+    const saved = Number(window.localStorage.getItem("crocr.detailWidth"));
+    return Number.isFinite(saved) && saved >= 320 ? saved : 520;
+  });
+  const resizing = useRef(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
   const ready = !!env?.probed;
@@ -83,11 +91,11 @@ export default function App() {
         unlisten = await onTaskUpdate(upsert);
         const unlistenList = await onTaskList((list) => {
           setTasks((prev) => {
-            // 保留本地已有结果，避免事件竞争导致结果被覆盖
-            const map = new Map(list.map((t) => [t.id, t]));
-            prev.forEach((t) => {
-              const incoming = map.get(t.id);
-              if (incoming && !incoming.result && t.result) map.set(t.id, t);
+            // 以后端列表为准更新，但保留前端已有、后端暂未包含的任务与结果
+            const map = new Map(prev.map((t) => [t.id, t]));
+            list.forEach((t) => {
+              const old = map.get(t.id);
+              map.set(t.id, old && !t.result && old.result ? { ...t, result: old.result } : t);
             });
             return Array.from(map.values());
           });
@@ -167,12 +175,8 @@ export default function App() {
               extensions:
                 mode === "image"
                   ? ["png", "jpg", "jpeg", "bmp", "webp", "tif", "tiff", "gif"]
-                  : mode === "pdf"
-                    ? ["pdf"]
-                    : mode === "ofd"
-                      ? ["ofd"]
-                      : mode === "doc"
-                        ? ["epub", "mobi", "azw3", "fb2", "cbz", "xps", "oxps", "ps", "eps"]
+                  : mode === "doc"
+                    ? ["pdf", "ofd", "epub", "mobi", "azw3", "fb2", "cbz", "xps", "oxps", "ps", "eps"]
                         : ["mp4", "mov", "mkv", "avi", "webm", "flv"],
             },
           ];
@@ -185,10 +189,12 @@ export default function App() {
     if (typeof dir === "string") await addPaths([dir]);
   }, [addPaths]);
 
-  const visible = useMemo(
-    () => (mode === "all" ? tasks : tasks.filter((t) => t.kind === mode)),
-    [tasks, mode],
-  );
+  const DOC_KINDS: TaskKind[] = ["pdf", "ofd", "doc"];
+  const visible = useMemo(() => {
+    if (mode === "all") return tasks;
+    if (mode === "doc") return tasks.filter((t) => DOC_KINDS.includes(t.kind));
+    return tasks.filter((t) => t.kind === mode);
+  }, [tasks, mode]);
   const current = useMemo(
     () => tasks.find((t) => t.id === selected) ?? visible[0] ?? null,
     [tasks, selected, visible],
@@ -272,9 +278,11 @@ export default function App() {
                 ? "检测中…"
                 : env!.gpuActive
                   ? "DirectML GPU 推理已启用"
-                  : env!.gpuAvailable
-                    ? "DirectML 可用；高精度模型会自动启用，也可在设置里强制开启"
-                    : "未找到 DirectML.dll，仅使用 CPU"
+                  : env!.gpuDisabled
+                    ? "GPU 推理出错已被禁用（本会话回退 CPU，重启可重试）"
+                    : env!.gpuAvailable
+                      ? "DirectML 可用；高精度模型会自动启用，也可在设置里强制开启"
+                      : "未找到 DirectML.dll，仅使用 CPU"
             }
           />
         </div>
@@ -313,7 +321,10 @@ export default function App() {
         </div>
       </header>
 
-      <main className="workspace">
+      <main
+        className="workspace"
+        style={{ gridTemplateColumns: `132px minmax(320px, 1fr) 6px ${detailWidth}px` }}
+      >
         <nav className="rail">
           {MODES.map((m) => (
             <button
@@ -393,6 +404,31 @@ export default function App() {
             onRemove={(id) => api.removeTask(id)}
           />
         </section>
+
+        <div
+          className="splitter"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            resizing.current = true;
+            let latest = detailWidth;
+            const onMove = (ev: MouseEvent) => {
+              if (!resizing.current) return;
+              latest = Math.round(
+                Math.min(Math.max(window.innerWidth - ev.clientX, 320), window.innerWidth - 640),
+              );
+              setDetailWidth(latest);
+            };
+            const onUp = () => {
+              resizing.current = false;
+              window.removeEventListener("mousemove", onMove);
+              window.removeEventListener("mouseup", onUp);
+              window.localStorage.setItem("crocr.detailWidth", String(latest));
+            };
+            window.addEventListener("mousemove", onMove);
+            window.addEventListener("mouseup", onUp);
+          }}
+          title="拖动调整结果栏宽度"
+        />
 
         <ResultPanel
           task={current}

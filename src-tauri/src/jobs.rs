@@ -54,6 +54,8 @@ pub struct AppState {
     pub gpu_in_use: std::sync::atomic::AtomicBool,
     /// DirectML 运行期出错后置 true，后续一律用 CPU
     pub gpu_disabled: std::sync::atomic::AtomicBool,
+    /// 已完成的识别任务数（用于 GPU 会话定期重建）
+    pub tasks_done: std::sync::atomic::AtomicU64,
 }
 
 impl AppState {
@@ -82,6 +84,7 @@ impl AppState {
             engine_gen: std::sync::atomic::AtomicU64::new(0),
             gpu_in_use: std::sync::atomic::AtomicBool::new(false),
             gpu_disabled: std::sync::atomic::AtomicBool::new(false),
+            tasks_done: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -197,13 +200,31 @@ pub fn spawn_worker(app: AppHandle, state: Arc<AppState>) {
                         Err(_) => break,
                     }
                 };
+                if std::env::var_os("CR_DEBUG").is_some() {
+                    let (limit, in_use) = *state.gate.lock().unwrap();
+                    eprintln!("[worker] 取到任务 {id}（并发 {in_use}/{limit}）");
+                }
+                state.tasks_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let permit = state.acquire_permit_guard();
                 let app2 = app.clone();
                 let state2 = Arc::clone(&state);
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     process_task(&app2, &state2, &id, &mut engine, &mut engine_gen);
                 }));
+                if std::env::var_os("CR_DEBUG").is_some() {
+                    let (limit, in_use) = *state.gate.lock().unwrap();
+                    crate::logln!("[worker] 任务结束 {id}（并发 {in_use}/{limit}）");
+                }
                 drop(permit);
+
+                // GPU 会话定期重建，避免 DirectML 显存持续增长导致后期变慢甚至 887A0006
+                let done = state.tasks_done.load(std::sync::atomic::Ordering::Relaxed);
+                let gpu = state.gpu_in_use.load(std::sync::atomic::Ordering::Relaxed);
+                if gpu && done % 5 == 0 && engine.is_some() {
+                    crate::logln!("[gpu] 已连续识别 {done} 张，重建 GPU 会话以释放显存");
+                    engine = None;
+                    engine_gen = u64::MAX;
+                }
             }
         });
     }
@@ -353,13 +374,11 @@ fn process_task(
         }
         Err(err) => {
             let msg = format!("{err:#}");
-            // DirectML 设备挂起/驱动异常：本次会话禁用 GPU，并立刻用 CPU 重试一次
-            let gpu_error = msg.contains("DML")
-                || msg.contains("887A")
-                || msg.contains("DirectML")
-                || msg.contains("GPU");
+            // 只有「DirectML 自身」的错误才降级；取消/普通失败绝不降级
+            let gpu_error = !cancelled
+                && (msg.contains("DML") || msg.contains("887A") || msg.contains("DirectML"));
             if gpu_error && !state.gpu_disabled.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                eprintln!("[gpu] 检测到 DirectML 异常，切换为 CPU 并重试: {msg}");
+                crate::logln!("[gpu] DirectML 异常，切换 CPU 重试: {msg}");
                 state
                     .gpu_in_use
                     .store(false, std::sync::atomic::Ordering::Relaxed);
@@ -411,6 +430,9 @@ pub fn enqueue(state: &AppState, ids: Vec<String>) {
                     continue;
                 }
             }
+        }
+        if std::env::var_os("CR_DEBUG").is_some() {
+            eprintln!("[queue] 入队 {id}");
         }
         let _ = state.sender.send(id);
     }

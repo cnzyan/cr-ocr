@@ -21,7 +21,16 @@ pub fn run(ctx: &mut RunCtx, path: &Path) -> Result<TaskResult> {
     }
 
     ctx.report(0.2, "识别中");
+    let t_ocr = std::time::Instant::now();
     let unit = ctx.ocr_unit(&img, 0, "整图")?;
+    crate::logln!(
+        "[task] {} 解码 {:?} 识别 {:?} 行数 {} 条码 {}",
+        path.file_name().unwrap_or_default().to_string_lossy(),
+        t_ocr.duration_since(started),
+        t_ocr.elapsed(),
+        unit.lines.len(),
+        unit.barcodes.len()
+    );
     ctx.report(1.0, "完成");
 
     let elapsed = started.elapsed().as_millis() as u64;

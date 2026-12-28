@@ -7,6 +7,7 @@ pub mod netutil;
 pub mod ocr;
 pub mod paths;
 mod jobs;
+pub mod logging;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -53,6 +54,9 @@ fn build_env(state: &AppState) -> EnvInfo {
         cpu_cores: model::cpu_cores() as u32,
         concurrency: settings.resolved_concurrency() as u32,
         gpu_devices: list_gpu_adapters(),
+        gpu_disabled: state
+            .gpu_disabled
+            .load(std::sync::atomic::Ordering::Relaxed),
         version: env!("CARGO_PKG_VERSION").to_string(),
         data_dir: state.data_dir.to_string_lossy().to_string(),
     }
@@ -77,7 +81,7 @@ fn refresh_env_async(app: &AppHandle) {
         formats::docs::invalidate_ghostscript_cache();
         formats::video::invalidate_ffmpeg_cache();
         let info = build_env(&state);
-        eprintln!("[env] 环境检测耗时 {:?}", started.elapsed());
+        crate::logln!("[env] 环境检测耗时 {:?}", started.elapsed());
         if let Ok(mut slot) = state.env_cache.lock() {
             *slot = Some(info.clone());
         }
@@ -114,6 +118,9 @@ fn app_env(app: AppHandle, state: State<'_, SharedState>) -> EnvInfo {
         cpu_cores: model::cpu_cores() as u32,
         concurrency: 1,
         gpu_devices: list_gpu_adapters(),
+        gpu_disabled: state
+            .gpu_disabled
+            .load(std::sync::atomic::Ordering::Relaxed),
         version: env!("CARGO_PKG_VERSION").to_string(),
         data_dir: state.data_dir.to_string_lossy().to_string(),
     }
@@ -273,7 +280,7 @@ fn remove_finished(app: AppHandle, state: State<'_, SharedState>) {
 }
 
 #[tauri::command]
-fn start_tasks(state: State<'_, SharedState>, ids: Option<Vec<String>>) {
+fn start_tasks(app: AppHandle, state: State<'_, SharedState>, ids: Option<Vec<String>>) {
     let target: Vec<String> = match ids {
         Some(ids) => ids,
         None => state
@@ -288,6 +295,11 @@ fn start_tasks(state: State<'_, SharedState>, ids: Option<Vec<String>>) {
             })
             .unwrap_or_default(),
     };
+    if let Ok(mut queued) = state.queued.lock() {
+        for id in &target {
+            queued.remove(id);
+        }
+    }
     if let Ok(mut tasks) = state.tasks.lock() {
         for task in tasks.iter_mut() {
             if target.contains(&task.id) {
@@ -299,7 +311,13 @@ fn start_tasks(state: State<'_, SharedState>, ids: Option<Vec<String>>) {
             }
         }
     }
+    let ids_for_emit = target.clone();
     jobs::enqueue(&state, target);
+    // 让界面立即看到「排队中」
+    let snapshot: Vec<TaskInfo> = state.tasks.lock().map(|t| t.clone()).unwrap_or_default();
+    for task in snapshot.iter().filter(|t| ids_for_emit.contains(&t.id)) {
+        let _ = app.emit("task-update", task.clone());
+    }
 }
 
 #[tauri::command]
@@ -336,6 +354,8 @@ fn cancel_all(app: AppHandle, state: State<'_, SharedState>) {
             let _ = app.emit("task-update", task.clone());
         }
     }
+    // 一并推送完整列表，确保「已取消」状态在界面上即时生效
+    let _ = app.emit("task-list", snapshot);
 }
 
 // ---------------- 设置 ----------------
@@ -351,7 +371,12 @@ async fn save_settings(app: AppHandle, state: State<'_, SharedState>, settings: 
     if let Ok(mut guard) = state.settings.lock() {
         *guard = settings.clone();
     }
+    formats::clear_ocr_cache();
     state.reset_engine();
+    // 用户主动改设置时，重新给 GPU 一次机会
+    state
+        .gpu_disabled
+        .store(false, std::sync::atomic::Ordering::Relaxed);
     state.set_concurrency(settings.resolved_concurrency());
     if let Ok(mut slot) = state.env_cache.lock() {
         *slot = None;
@@ -820,13 +845,15 @@ pub fn run() {
                 }
             }
 
+            logging::init(&data_dir);
             let state = AppState::new(data_dir);
+            state.set_concurrency(state.settings_snapshot().resolved_concurrency());
             app.manage(Arc::clone(&state));
             jobs::spawn_worker(handle.clone(), Arc::clone(&state));
 
             let settings = state.settings_snapshot();
             for warning in register_hotkeys(&handle, &settings) {
-                eprintln!("{warning}");
+                crate::logln!("{warning}");
             }
 
             // 命令行 / 文件关联启动：直接加入队列并开始识别

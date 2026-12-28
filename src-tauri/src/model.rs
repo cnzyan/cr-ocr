@@ -128,6 +128,8 @@ pub struct Settings {
     pub text_score: f32,
     pub use_cls: bool,
     pub det_limit_side_len: u32,
+    /// 检测缩放策略: max（大图缩到该边长，PaddleOCR 默认）| min（短边放大，RapidOCR 默认）
+    pub det_limit_type: String,
     pub det_box_thresh: f32,
     pub det_unclip_ratio: f32,
     pub max_side_len: u32,
@@ -177,7 +179,8 @@ impl Default for Settings {
         Self {
             text_score: 0.5,
             use_cls: true,
-            det_limit_side_len: 736,
+            det_limit_side_len: 960,
+            det_limit_type: "max".to_string(),
             det_box_thresh: 0.5,
             det_unclip_ratio: 1.6,
             max_side_len: 2000,
@@ -213,23 +216,23 @@ impl Settings {
         match self.gpu_mode.as_str() {
             "on" => true,
             "off" => false,
-            _ => {
-                let p = self.model_profile.as_str();
-                p == "server" || p == "custom"
-            }
+            "auto" => true,
+            _ => false,
         }
     }
 
     /// 实际并发数：0 表示自动——每 4 个逻辑核心上一个队列，最多 4 个
     pub fn resolved_concurrency(&self) -> usize {
+        // GPU 模式固定 2 路：每路会话各自加载一份权重并占显存，
+        // 再多只会互相拖慢甚至触发 887A0006（设备挂起）。
+        if self.gpu_enabled() {
+            // GPU 单线程：一个会话就能吃满显卡，多会话只会互相抢显存/队列
+            return 1;
+        }
         if self.concurrency == 0 {
-            let cores = cpu_cores();
-            if self.gpu_enabled() {
-                // GPU 模式下单个会话吃不饱显卡，至少 2 个队列
-                (cores / 4).clamp(2, 4)
-            } else {
-                (cores / 4).clamp(1, 4)
-            }
+            // CPU 下单个会话已经把核心用满了，再叠并发只会互相抢核；
+            // 想强制并行可以手动设 2-4（适合图片很小、单张用不满 CPU 的情况）。
+            1
         } else {
             (self.concurrency as usize).clamp(1, 4)
         }
@@ -249,11 +252,13 @@ impl Settings {
             text_score: self.text_score,
             use_cls: self.use_cls,
             det_limit_side_len: self.det_limit_side_len.clamp(320, 1600),
+            det_limit_type: self.det_limit_type.clone(),
             det_box_thresh: self.det_box_thresh.clamp(0.1, 0.95),
             det_unclip_ratio: self.det_unclip_ratio.clamp(1.0, 3.0),
             // GPU（DirectML）下把输入边长压到 1280，避免单次内核过久触发 TDR(887A0006)
             max_side_len: if self.gpu_enabled() {
-                self.max_side_len.clamp(720, 1280)
+                // 核显/独显都可能因单次内核过久触发 TDR(887A0006)，GPU 下压到 960
+                self.max_side_len.clamp(720, 960)
             } else {
                 self.max_side_len.clamp(720, 4000)
             },
@@ -277,6 +282,8 @@ pub struct EnvInfo {
     pub gpu_available: bool,
     /// 当前设置下是否会走 GPU
     pub gpu_active: bool,
+    /// GPU 是否因 DirectML 异常被本次会话禁用
+    pub gpu_disabled: bool,
     /// 逻辑核心数
     pub cpu_cores: u32,
     /// 当前生效的并发任务数

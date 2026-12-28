@@ -19,6 +19,49 @@ use ::image::{DynamicImage, RgbImage, RgbaImage};
 use crate::model::{OcrUnit, Settings};
 use crate::ocr::OcrEngine;
 
+/// 相同画面结果缓存：批量里重复图片 / 视频里静止画面可直接复用，省掉整轮推理
+static RESULT_CACHE: std::sync::Mutex<std::collections::VecDeque<(u64, Vec<crate::ocr::TextLine>)>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+const CACHE_CAP: usize = 32;
+
+pub fn clear_ocr_cache() {
+    if let Ok(mut cache) = RESULT_CACHE.lock() {
+        cache.clear();
+    }
+}
+
+/// 快速整图哈希（FNV-1a），精确到像素，避免 dhash 误命中
+fn image_hash(img: &RgbImage) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in img.as_raw() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x1000_0000_01b3);
+    }
+    h ^= (img.width() as u64) << 32 ^ img.height() as u64;
+    h
+}
+
+fn cache_get(key: u64) -> Option<Vec<crate::ocr::TextLine>> {
+    let mut cache = RESULT_CACHE.lock().ok()?;
+    if let Some(pos) = cache.iter().position(|(k, _)| *k == key) {
+        let item = cache.remove(pos)?;
+        let lines = item.1.clone();
+        cache.push_back(item);
+        return Some(lines);
+    }
+    None
+}
+
+fn cache_put(key: u64, lines: &[crate::ocr::TextLine]) {
+    if let Ok(mut cache) = RESULT_CACHE.lock() {
+        cache.push_back((key, lines.to_vec()));
+        while cache.len() > CACHE_CAP {
+            cache.pop_front();
+        }
+    }
+}
+
 pub struct RunCtx<'a> {
     pub engine: &'a mut OcrEngine,
     pub settings: &'a Settings,
@@ -47,7 +90,18 @@ impl<'a> RunCtx<'a> {
 
     pub fn ocr_unit(&mut self, img: &RgbImage, index: u32, label: &str) -> Result<OcrUnit> {
         let started = Instant::now();
-        let lines = self.engine.recognize(img)?;
+        let key = image_hash(img);
+        let lines = match cache_get(key) {
+            Some(cached) => {
+                crate::logln!("[cache] 画面未变化，复用识别结果（{} 行）", cached.len());
+                cached
+            }
+            None => {
+                let lines = self.engine.recognize(img)?;
+                cache_put(key, &lines);
+                lines
+            }
+        };
         let preview = if self.preview_budget > 0 {
             self.preview_budget -= 1;
             make_preview(img)

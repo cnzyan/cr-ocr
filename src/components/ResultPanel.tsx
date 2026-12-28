@@ -28,6 +28,7 @@ export function ResultPanel({
   const [query, setQuery] = useState("");
   const [crossBatch, setCrossBatch] = useState(false);
   const [activeHit, setActiveHit] = useState(0);
+  const [showOriginal, setShowOriginal] = useState(false);
   // 每个单元（图片 / PDF 页 / 视频帧）独立记忆是否按原图排版
   const [layoutUnits, setLayoutUnits] = useState<Set<string>>(new Set());
 
@@ -51,13 +52,16 @@ export function ResultPanel({
     });
   };
 
+  // 「全排」作用于全部任务的所有页/帧（不只是当前显示的这一个任务）
+  const allUnitKeys: string[] = [];
+  for (const t of tasks) {
+    for (const u of t.result?.units ?? []) allUnitKeys.push(`${t.id}:${u.index}`);
+  }
+  const allLayoutOn = allUnitKeys.length > 0 && allUnitKeys.every((k) => layoutUnits.has(k));
   const toggleAllLayout = () => {
-    setLayoutUnits((prev) => {
-      const allOn = units.length > 0 && units.every((u) => prev.has(keyOf(u)));
-      if (allOn) return new Set();
-      const next = new Set(prev);
-      units.forEach((u) => next.add(keyOf(u)));
-      return next;
+    setLayoutUnits(() => {
+      if (allLayoutOn) return new Set();
+      return new Set(allUnitKeys);
     });
   };
 
@@ -201,12 +205,20 @@ export function ResultPanel({
             排版
           </button>
           <button
-            className={`btn tiny ${units.length > 0 && units.every((u) => isLayout(u)) ? "primary" : ""}`}
+            className={`btn tiny ${allLayoutOn ? "primary" : ""}`}
             onClick={toggleAllLayout}
-            title="一键对所有页/帧开启或关闭排版"
+            title="一键对「全部任务的所有页/帧」开启或关闭排版"
             disabled={!units.length}
           >
             全排
+          </button>
+          <button
+            className={`btn tiny ghost ${showOriginal ? "primary" : ""}`}
+            onClick={() => setShowOriginal((v) => !v)}
+            title="在文本上方显示原图，便于人工核对识别结果"
+            disabled={!unit?.preview}
+          >
+            原图
           </button>
           <button
             className={`btn tiny ghost ${findOpen ? "primary" : ""}`}
@@ -346,25 +358,54 @@ export function ResultPanel({
               </div>
             )}
             <div className="text-blocks">
-              {units.map((u) => (
-                <div className={`text-block ${isLayout(u) ? "laid" : ""}`} key={u.index}>
+              {unit && (
+                <div className={`text-block ${isLayout(unit) ? "laid" : ""}`}>
                   <div className="text-block-head">
-                    <span className="muted">{units.length > 1 ? u.label : "识别文本"}</span>
+                    <span className="muted">{units.length > 1 ? unit.label : "识别文本"}</span>
                     <button
-                      className={`btn tiny ${isLayout(u) ? "primary" : "ghost"}`}
-                      onClick={() => toggleLayout(u)}
-                      title={isLayout(u) ? "点击关闭排版" : "点击按原图排版"}
+                      className={`btn tiny ${isLayout(unit) ? "primary" : "ghost"}`}
+                      onClick={() => toggleLayout(unit)}
+                      title={isLayout(unit) ? "点击关闭排版" : "点击按原图排版"}
                     >
                       排版
                     </button>
                   </div>
+                  {showOriginal && unit.preview && (
+                    <div className="orig-wrap">
+                      <img src={unit.preview} alt={unit.label} />
+                    </div>
+                  )}
                   <pre className="text-pre">
-                    {renderHighlighted(textOf(u) || "（无文字）", needle, u.index, localHits, activeHit)}
+                    {renderHighlighted(textOf(unit) || "（无文字）", needle, unit.index, localHits, activeHit)}
                   </pre>
                 </div>
-              ))}
+              )}
               {!units.length && <div className="muted">该任务没有识别结果</div>}
             </div>
+
+            {units.length > 1 && (
+              <div className="pager">
+                <button
+                  className="btn tiny ghost"
+                  disabled={unitIdx <= 0}
+                  onClick={() => setUnitIdx((i) => Math.max(0, i - 1))}
+                  title="上一页"
+                >
+                  ‹
+                </button>
+                <span className="pager-label">
+                  {unitIdx + 1} / {units.length}
+                </span>
+                <button
+                  className="btn tiny ghost"
+                  disabled={unitIdx >= units.length - 1}
+                  onClick={() => setUnitIdx((i) => Math.min(units.length - 1, i + 1))}
+                  title="下一页"
+                >
+                  ›
+                </button>
+              </div>
+            )}
           </>
         )}
 

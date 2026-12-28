@@ -60,6 +60,7 @@ export interface EnvInfo {
   probed: boolean;
   gpuAvailable: boolean;
   gpuActive: boolean;
+  gpuDisabled: boolean;
   cpuCores: number;
   concurrency: number;
   gpuDevices: string[];
@@ -98,6 +99,7 @@ export interface Settings {
   textScore: number;
   useCls: boolean;
   detLimitSideLen: number;
+  detLimitType: "max" | "min";
   detBoxThresh: number;
   detUnclipRatio: number;
   maxSideLen: number;

@@ -235,7 +235,7 @@ textarea {
 .workspace {
   flex: 1;
   display: grid;
-  grid-template-columns: 132px minmax(360px, 1fr) minmax(420px, 1.15fr);
+  grid-template-columns: 132px minmax(320px, 1fr) 6px 520px;
   min-height: 0;
 }
 
@@ -286,9 +286,27 @@ textarea {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border-right: 1px solid var(--line);
   padding: 12px;
   gap: 10px;
+}
+
+/* 中间可拖动的分隔线 */
+.splitter {
+  cursor: col-resize;
+  background: var(--line);
+  transition: background 0.15s;
+  position: relative;
+}
+
+.splitter::after {
+  content: "";
+  position: absolute;
+  inset: 0 -3px;
+}
+
+.splitter:hover,
+.splitter:active {
+  background: var(--accent);
 }
 
 /* ---------- dropzone ---------- */
@@ -1478,4 +1496,50 @@ mark.hit.active {
 .win-btn.danger:hover {
   background: #e5484d;
   color: #fff;
+}
+
+/* 原图核对 */
+.orig-wrap {
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--overlay-bg);
+  max-height: 42vh;
+  overflow: auto;
+  padding: 6px;
+  text-align: center;
+}
+
+.orig-wrap img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+
+/* 底部悬浮翻页条 */
+.pager {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 92%, transparent);
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(6px);
+  z-index: 5;
+}
+
+.pager-label {
+  font-size: 11px;
+  color: var(--text-dim);
+  min-width: 54px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.detail-body {
+  position: relative;
 }

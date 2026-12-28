@@ -19,6 +19,8 @@ pub struct OcrConfig {
     pub text_score: f32,
     pub use_cls: bool,
     pub det_limit_side_len: u32,
+    /// "max"：长边超过限制就缩小（PaddleOCR 默认，大图快很多）；"min"：短边不足则放大（RapidOCR 默认）
+    pub det_limit_type: String,
     pub det_box_thresh: f32,
     pub det_unclip_ratio: f32,
     pub max_side_len: u32,
@@ -38,7 +40,8 @@ impl Default for OcrConfig {
         Self {
             text_score: 0.5,
             use_cls: true,
-            det_limit_side_len: 736,
+            det_limit_side_len: 960,
+            det_limit_type: "max".to_string(),
             det_box_thresh: 0.5,
             det_unclip_ratio: 1.6,
             max_side_len: 2000,
@@ -254,16 +257,21 @@ impl OcrEngine {
 
     fn detect(&mut self, img: &RgbImage) -> Result<Vec<[Pt; 4]>> {
         let (w, h) = (img.width() as f32, img.height() as f32);
-        // limit_type = min：短边不足则放大到 limit_side_len，再对齐到 32
         let limit = self.cfg.det_limit_side_len as f32;
-        let ratio = if w.min(h) < limit {
-            if h < w {
-                limit / h
+        let ratio = if self.cfg.det_limit_type == "min" {
+            // 短边不足则放大
+            if w.min(h) < limit {
+                if h < w { limit / h } else { limit / w }
             } else {
-                limit / w
+                1.0
             }
         } else {
-            1.0
+            // 长边超限则缩小（与 PaddleOCR 默认一致，显著降低耗时）
+            if w.max(h) > limit {
+                if h > w { limit / h } else { limit / w }
+            } else {
+                1.0
+            }
         };
         let resize_h = (((h * ratio) / 32.0).round() * 32.0).max(32.0) as u32;
         let resize_w = (((w * ratio) / 32.0).round() * 32.0).max(32.0) as u32;
@@ -420,6 +428,8 @@ fn build_session(
 ) -> Result<Session> {
     let mut builder = Session::builder(env).map_err(ort_err)?;
     if gpu {
+        // DirectML 下关闭内存复用模式，可缓解长时间运行的内存/显存累积
+        builder = builder.with_memory_pattern(false).map_err(ort_err)?;
         let ep = if gpu_device >= 0 {
             ort::ep::DirectML::default().with_device_id(gpu_device).build()
         } else {

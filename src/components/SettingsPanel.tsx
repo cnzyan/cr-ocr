@@ -7,7 +7,8 @@ export function defaultSettings(): Settings {
   return {
     textScore: 0.5,
     useCls: true,
-    detLimitSideLen: 736,
+    detLimitSideLen: 960,
+    detLimitType: "max",
     detBoxThresh: 0.5,
     detUnclipRatio: 1.6,
     maxSideLen: 2000,
@@ -150,7 +151,16 @@ export function SettingsPanel({
                   onChange={(e) => set("textScore", Number(e.target.value))}
                 />
               </Field>
-              <Field label="检测边长" hint="短边缩放到该值再检测，越大越慢">
+              <Field label="检测缩放" hint="超大图先缩小再检测；与 PaddleOCR 默认一致，最快">
+                <select
+                  value={draft.detLimitType}
+                  onChange={(e) => set("detLimitType", e.target.value as "max" | "min")}
+                >
+                  <option value="max">长边超限则缩小（推荐）</option>
+                  <option value="min">短边不足则放大（RapidOCR 默认）</option>
+                </select>
+              </Field>
+              <Field label="检测边长" hint="长边/短边缩放到该值再检测，越大越慢（960 兼顾速度与精度）">
                 <input
                   type="number"
                   step="32"
@@ -180,7 +190,7 @@ export function SettingsPanel({
                   onChange={(e) => set("detUnclipRatio", Number(e.target.value))}
                 />
               </Field>
-              <Field label="最大边长" hint="超过则先等比缩小，控制内存">
+              <Field label="最大边长" hint="超过则等比缩小；大图（>2000px）卡顿时调到 1200-1600 提速最明显">
                 <input
                   type="number"
                   step="100"
@@ -202,7 +212,7 @@ export function SettingsPanel({
               </Field>
               <Field
                 label="并发任务数"
-                hint={`同时识别的文件数。自动 = 每 4 个逻辑核心 1 个队列（你这台 ${env?.cpuCores ?? "?"} 核 → ${env?.concurrency ?? "?"} 并发）`}
+                hint={`自动：GPU 时固定 1 路（单会话已能吃满显卡），CPU 时 1 路（单张已吃满多核）。你这台 ${env?.cpuCores ?? "?"} 核 → ${env?.concurrency ?? "?"} 并发`}
               >
                 <select
                   value={draft.concurrency}
@@ -485,7 +495,7 @@ export function SettingsPanel({
                   onChange={(e) => set("gpuMode", e.target.value as "auto" | "on" | "off")}
                   style={{ padding: "4px 8px", borderRadius: 7 }}
                 >
-                  <option value="auto">自动（高精度模型时启用）</option>
+                  <option value="auto">自动（GPU 优先）</option>
                   <option value="on">始终启用</option>
                   <option value="off">关闭</option>
                 </select>
