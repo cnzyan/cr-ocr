@@ -357,7 +357,20 @@ export function ResultPanel({
                 ))}
               </div>
             )}
-            <div className="text-blocks">
+            {showOriginal && unit?.preview && (
+              <div className="orig-panel">
+                <div className="orig-head">
+                  <span className="muted">原图 · {unit.label}</span>
+                  <button className="btn tiny ghost" onClick={() => setShowOriginal(false)}>
+                    关闭
+                  </button>
+                </div>
+                <div className="orig-body">
+                  <img src={unit.preview} alt={unit.label} />
+                </div>
+              </div>
+            )}
+            <div className={`text-blocks ${units.length > 1 ? "with-pager" : ""}`}>
               {unit && (
                 <div className={`text-block ${isLayout(unit) ? "laid" : ""}`}>
                   <div className="text-block-head">
@@ -370,11 +383,6 @@ export function ResultPanel({
                       排版
                     </button>
                   </div>
-                  {showOriginal && unit.preview && (
-                    <div className="orig-wrap">
-                      <img src={unit.preview} alt={unit.label} />
-                    </div>
-                  )}
                   <pre className="text-pre">
                     {renderHighlighted(textOf(unit) || "（无文字）", needle, unit.index, localHits, activeHit)}
                   </pre>

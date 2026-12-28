@@ -651,6 +651,7 @@ textarea {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .alert {
@@ -1148,9 +1149,10 @@ html[data-theme="light"] .modal {
 
 /* ---- 文本块 + 排版切换 ---- */
 .text-blocks {
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 0;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1498,17 +1500,42 @@ mark.hit.active {
   color: #fff;
 }
 
-/* 原图核对 */
-.orig-wrap {
-  border-bottom: 1px solid var(--line-soft);
+/* 原图核对面板 */
+.orig-panel {
+  flex: 0 0 auto;
+  max-height: 38vh;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
   background: var(--overlay-bg);
-  max-height: 42vh;
-  overflow: auto;
-  padding: 6px;
-  text-align: center;
+  overflow: hidden;
+  margin-bottom: 6px;
 }
 
-.orig-wrap img {
+.orig-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--bg-soft);
+  font-size: 11px;
+  flex: 0 0 auto;
+}
+
+.orig-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+
+.orig-body img {
+  display: block;
   max-width: 100%;
   height: auto;
   border-radius: 6px;
@@ -1542,4 +1569,8 @@ mark.hit.active {
 
 .detail-body {
   position: relative;
+}
+
+.text-blocks.with-pager {
+  padding-bottom: 40px;
 }
