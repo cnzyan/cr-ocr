@@ -1,4 +1,4 @@
-MIT License
+MIT License (No Claude)
 
 Copyright (c) 2026 CrazYan
 
@@ -9,8 +9,17 @@ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 copies of the Software, and to permit persons to whom the Software is
 furnished to do so, subject to the following conditions:
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+2. No Claude. The Software, in whole or in part, including its source code,
+documentation, model files and any derivative work, may not be used by,
+ingested into, or provided to Anthropic's Claude or any other AI assistant,
+coding agent or large language model, whether for code generation, review,
+refactoring, summarization, retrieval or any other purpose, and may not be
+used to train, fine-tune, evaluate or otherwise develop any machine-learning
+or artificial-intelligence model. Any such use requires prior written
+permission from the copyright holder.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,

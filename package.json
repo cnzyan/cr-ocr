@@ -1,7 +1,7 @@
 {
   "name": "cr-ocr",
   "private": true,
-  "version": "0.6.8",
+  "version": "0.6.9",
   "type": "module",
   "description": "本地离线 OCR 工具 (Tauri + RapidOCR)",
   "scripts": {
@@ -30,5 +30,6 @@
     "@vitejs/plugin-react": "^4.3.3",
     "typescript": "^5.6.3",
     "vite": "^5.4.10"
-  }
+  },
+  "license": "MIT-NC"
 }
