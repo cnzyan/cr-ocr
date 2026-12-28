@@ -125,6 +125,7 @@ export interface Settings {
   modelProfile: string;
   customModelDir: string;
   theme: ThemeMode;
+  showDebugTools: boolean;
 }
 
 export interface CaptureData {

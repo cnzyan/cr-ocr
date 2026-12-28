@@ -164,8 +164,6 @@ impl OcrEngine {
         cls_path: std::path::PathBuf,
         cfg: OcrConfig,
     ) -> Result<Self> {
-        let model_dir = det_path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-
         if !det_path.exists() || !rec_path.exists() {
             return Err(anyhow!(
                 "缺少 OCR 模型（det.onnx / rec.onnx）：{} / {}",

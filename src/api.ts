@@ -14,6 +14,8 @@ import type {
 export const api = {
   appEnv: () => invoke<EnvInfo>("app_env"),
 
+  envRefresh: () => invoke<EnvInfo>("env_refresh"),
+
   getTasks: () => invoke<TaskInfo[]>("get_tasks"),
   addPaths: (paths: string[]) => invoke<TaskInfo[]>("add_paths", { paths }),
   removeTask: (id: string) => invoke<void>("remove_task", { id }),

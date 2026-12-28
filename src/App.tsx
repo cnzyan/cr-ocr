@@ -453,6 +453,7 @@ export default function App() {
           tasks={tasks}
           doneCount={stats.done}
           appVersion={env?.version ?? "?"}
+          showDebug={settings?.showDebugTools ?? false}
           diagSettings={{
             modelProfile: settings?.modelProfile,
             gpuMode: settings?.gpuMode,
@@ -495,7 +496,7 @@ export default function App() {
             applyTheme(s.theme);
           }}
           onThemeChange={applyTheme}
-          onReloadEnv={async () => setEnv(await api.appEnv())}
+          onReloadEnv={async () => setEnv(await api.envRefresh())}
           onNotify={notify}
         />
       )}

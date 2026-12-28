@@ -30,15 +30,24 @@ fn err_str(e: anyhow::Error) -> String {
 fn build_env(state: &AppState) -> EnvInfo {
     let settings = state.settings_snapshot();
     let active_model = models::resolve_dir(&state.data_dir, &settings.model_profile, &settings.custom_model_dir);
+    let gs = formats::docs::find_ghostscript(&settings.ghostscript_path);
+    let ff = formats::video::ffmpeg_available(&settings.ffmpeg_path);
+    crate::logln!(
+        "[env] models={} ffmpeg={:?} ghostscript={:?}（配置值 ffmpeg={:?} gs={:?}）",
+        active_model.join("det.onnx").is_file() && active_model.join("rec.onnx").is_file(),
+        ff,
+        gs,
+        settings.ffmpeg_path,
+        settings.ghostscript_path
+    );
     EnvInfo {
         probed: true,
         models: active_model.join("det.onnx").is_file() && active_model.join("rec.onnx").is_file(),
         onnx: paths::resources_dir().join("onnxruntime.dll").is_file()
             || std::env::var_os("ORT_DYLIB_PATH").is_some(),
         pdfium: paths::resources_dir().join("pdfium.dll").is_file(),
-        ghostscript: formats::docs::find_ghostscript(&settings.ghostscript_path)
-            .map(|p| p.to_string_lossy().to_string()),
-        ffmpeg: formats::video::ffmpeg_available(&settings.ffmpeg_path),
+        ghostscript: gs.map(|p| p.to_string_lossy().to_string()),
+        ffmpeg: ff,
         download_backend: netutil::backend().to_string(),
         hotkey_warnings: state
             .hotkey_warnings
@@ -63,7 +72,7 @@ fn build_env(state: &AppState) -> EnvInfo {
 }
 
 /// 后台刷新环境信息，完成后通过 `env-ready` 事件推给界面
-fn refresh_env_async(app: &AppHandle) {
+pub(crate) fn refresh_env_async(app: &AppHandle) {
     let state = app.state::<SharedState>();
     {
         let mut probing = state.env_probing.lock().unwrap_or_else(|e| e.into_inner());
@@ -90,6 +99,18 @@ fn refresh_env_async(app: &AppHandle) {
         }
         let _ = app.emit("env-ready", info);
     });
+}
+
+/// 强制重新探测环境（界面「重新检测环境」/ 组件安装完成后使用），返回最新结果
+#[tauri::command]
+fn env_refresh(state: State<'_, SharedState>) -> EnvInfo {
+    formats::docs::invalidate_ghostscript_cache();
+    formats::video::invalidate_ffmpeg_cache();
+    let info = build_env(&state);
+    if let Ok(mut slot) = state.env_cache.lock() {
+        *slot = Some(info.clone());
+    }
+    info
 }
 
 /// 立即返回：已探测过就给缓存，否则返回「检测中」占位并触发后台探测
@@ -893,6 +914,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_env,
+            env_refresh,
             log_tail,
             ocr_stats,
             list_models,

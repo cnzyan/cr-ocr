@@ -195,6 +195,10 @@ fn update_setting(app: &AppHandle, spec: &Spec, exe: &Path) -> Result<()> {
         *guard = settings.clone();
     }
     let _ = app.emit("settings-changed", settings);
+    // 重新探测环境：否则界面上的 ffmpeg/Ghostscript 仍显示缺失，
+    // 要等手动保存设置（保存时会清缓存并重探）才变绿。
+    // refresh_env_async 内部会覆盖 env_cache 并推送 env-ready。
+    crate::refresh_env_async(app);
     Ok(())
 }
 

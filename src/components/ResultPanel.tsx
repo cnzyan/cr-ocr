@@ -17,12 +17,14 @@ export function ResultPanel({
   onExportAll,
   appVersion,
   diagSettings,
+  showDebug,
 }: {
   task: TaskInfo | null;
   tasks: TaskInfo[];
   doneCount: number;
   appVersion: string;
   diagSettings: Record<string, unknown>;
+  showDebug: boolean;
   onExportAll: () => void | Promise<void>;
   format: string;
   hotkeyCapture: string;
@@ -249,48 +251,52 @@ export function ResultPanel({
           >
             导出全部{doneCount ? ` (${doneCount})` : ""}
           </button>
-          <button
-            className="btn tiny ghost"
-            onClick={async () => {
-              if (!unit) return;
-              let det: unknown = null;
-              try {
-                det = await api.ocrStats();
-              } catch {
-                det = null;
-              }
-              const dump = {
-                task: task.name,
-                version: appVersion,
-                settings: diagSettings,
-                det,
-                unit: unit.label,
-                size: [unit.width, unit.height],
-                lineCount: unit.lines.length,
-                lines: unit.lines.map((l) => ({ text: l.text, score: l.score, poly: l.polygon })),
-              };
-              void copy(JSON.stringify(dump, null, 1));
-            }}
-            title="复制当前页全部识别行的文本、置信度与坐标（排障用）"
-            disabled={!unit}
-          >
-            诊断
-          </button>
-          <button
-            className="btn tiny ghost"
-            onClick={async () => {
-              try {
-                const lines = await api.logTail(300);
-                await copy(lines.join("\n"));
-                onNotify("已复制最近 300 行日志（含 [det]/[rec] 丢弃记录）");
-              } catch (err) {
-                onNotify(`读取日志失败: ${err}`);
-              }
-            }}
-            title="复制最近日志，排查漏识别用"
-          >
-            日志
-          </button>
+          {showDebug && (
+            <>
+              <button
+                className="btn tiny ghost"
+                onClick={async () => {
+                  if (!unit) return;
+                  let det: unknown = null;
+                  try {
+                    det = await api.ocrStats();
+                  } catch {
+                    det = null;
+                  }
+                  const dump = {
+                    task: task.name,
+                    version: appVersion,
+                    settings: diagSettings,
+                    det,
+                    unit: unit.label,
+                    size: [unit.width, unit.height],
+                    lineCount: unit.lines.length,
+                    lines: unit.lines.map((l) => ({ text: l.text, score: l.score, poly: l.polygon })),
+                  };
+                  void copy(JSON.stringify(dump, null, 1));
+                }}
+                title="复制当前页全部识别行的文本、置信度与坐标（排障用）"
+                disabled={!unit}
+              >
+                诊断
+              </button>
+              <button
+                className="btn tiny ghost"
+                onClick={async () => {
+                  try {
+                    const lines = await api.logTail(300);
+                    await copy(lines.join("\n"));
+                    onNotify("已复制最近 300 行日志（含 [det]/[rec] 丢弃记录）");
+                  } catch (err) {
+                    onNotify(`读取日志失败: ${err}`);
+                  }
+                }}
+                title="复制最近日志，排查漏识别用"
+              >
+                日志
+              </button>
+            </>
+          )}
           <button
             className="btn tiny ghost"
             onClick={() => revealItemInDir(task.path).catch(() => onNotify("无法打开目录"))}

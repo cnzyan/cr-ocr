@@ -165,6 +165,8 @@ pub struct Settings {
     pub hide_on_region_capture: bool,
     /// 全屏识别前隐藏本程序窗口
     pub hide_on_fullscreen_capture: bool,
+    /// 结果面板是否显示「诊断」「日志」等排障按钮
+    pub show_debug_tools: bool,
 }
 
 /// 逻辑核心数（上限按 32 处理，避免超大机器开太多会话）
@@ -206,6 +208,7 @@ impl Default for Settings {
             concurrency: 0,
             hide_on_region_capture: true,
             hide_on_fullscreen_capture: true,
+            show_debug_tools: false,
         }
     }
 }

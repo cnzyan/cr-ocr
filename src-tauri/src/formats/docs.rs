@@ -450,18 +450,21 @@ fn run_ps(ctx: &mut RunCtx, path: &Path) -> Result<TaskResult> {
 }
 
 /// 清空 Ghostscript 探测缓存（安装完 / 手动点「重新检测环境」时调用）
+/// Ghostscript 探测结果缓存（模块级：失效函数与查询函数必须共用同一个 static，
+/// 函数内 static 各自独立，失效函数清不到查询函数的缓存）
+static GS_CACHE: std::sync::Mutex<Option<(String, Option<PathBuf>)>> =
+    std::sync::Mutex::new(None);
+
 pub fn invalidate_ghostscript_cache() {
-    static CACHE: std::sync::Mutex<Option<(String, Option<PathBuf>)>> = std::sync::Mutex::new(None);
-    if let Ok(mut guard) = CACHE.lock() {
+    if let Ok(mut guard) = GS_CACHE.lock() {
         *guard = None;
     }
 }
 
 pub fn find_ghostscript(configured: &str) -> Option<PathBuf> {
     // 结果缓存：避免每次 app_env() 都去 spawn 多个进程探测
-    static CACHE: std::sync::Mutex<Option<(String, Option<PathBuf>)>> = std::sync::Mutex::new(None);
     let key = configured.trim().to_string();
-    if let Ok(guard) = CACHE.lock() {
+    if let Ok(guard) = GS_CACHE.lock() {
         if let Some((cached_key, value)) = guard.as_ref() {
             if cached_key == &key {
                 return value.clone();
@@ -469,7 +472,7 @@ pub fn find_ghostscript(configured: &str) -> Option<PathBuf> {
         }
     }
     let found = find_ghostscript_inner(&key);
-    if let Ok(mut guard) = CACHE.lock() {
+    if let Ok(mut guard) = GS_CACHE.lock() {
         *guard = Some((key, found.clone()));
     }
     found

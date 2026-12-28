@@ -34,6 +34,7 @@ export function defaultSettings(): Settings {
     modelProfile: "mobile",
     customModelDir: "",
     theme: "dark",
+    showDebugTools: false,
   };
 }
 
@@ -603,6 +604,25 @@ export function SettingsPanel({
                     选择
                   </button>
                 </div>
+              </Field>
+            </div>
+          </section>
+
+          <section>
+            <h4>排障</h4>
+            <div className="grid">
+              <Field
+                label="显示排障按钮"
+                hint="在结果面板显示「诊断」「日志」按钮：诊断复制当前页全部识别行的文本/置信度/坐标，日志复制最近运行记录"
+              >
+                <label className="switch">
+                  <input
+                    type="checkbox"
+                    checked={draft.showDebugTools}
+                    onChange={(e) => set("showDebugTools", e.target.checked)}
+                  />
+                  <span>{draft.showDebugTools ? "显示" : "隐藏"}</span>
+                </label>
               </Field>
             </div>
           </section>

@@ -218,17 +218,19 @@ fn probe_duration(ffprobe: &Option<PathBuf>, path: &Path) -> Option<f32> {
 }
 
 /// 清空 ffmpeg 探测缓存（「重新检测环境」时调用）
+/// ffmpeg 探测结果缓存（模块级：失效函数与查询函数必须共用同一个 static）
+static FFMPEG_CACHE: std::sync::Mutex<Option<(String, Option<PathBuf>)>> =
+    std::sync::Mutex::new(None);
+
 pub fn invalidate_ffmpeg_cache() {
-    static CACHE: std::sync::Mutex<Option<(String, Option<PathBuf>)>> = std::sync::Mutex::new(None);
-    if let Ok(mut guard) = CACHE.lock() {
+    if let Ok(mut guard) = FFMPEG_CACHE.lock() {
         *guard = None;
     }
 }
 
 pub fn resolve_ffmpeg(configured: &str) -> Option<PathBuf> {
     // 结果缓存，避免每次 app_env() 都去探测一遍（也减少子进程创建）
-    static CACHE: std::sync::Mutex<Option<(String, Option<PathBuf>)>> = std::sync::Mutex::new(None);
-    if let Ok(guard) = CACHE.lock() {
+    if let Ok(guard) = FFMPEG_CACHE.lock() {
         if let Some((key, value)) = guard.as_ref() {
             if key == configured {
                 return value.clone();
@@ -250,7 +252,7 @@ pub fn resolve_ffmpeg(configured: &str) -> Option<PathBuf> {
         }
     };
 
-    if let Ok(mut guard) = CACHE.lock() {
+    if let Ok(mut guard) = FFMPEG_CACHE.lock() {
         *guard = Some((configured.to_string(), found.clone()));
     }
     found
