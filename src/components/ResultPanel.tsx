@@ -197,7 +197,7 @@ export function ResultPanel({
             </button>
           </div>
           <button
-            className={`btn tiny ${layoutCount ? "primary" : ""}`}
+            className={`btn tiny ${layoutCount ? "primary" : "ghost"}`}
             onClick={() => (unit ? toggleLayout(unit) : undefined)}
             title="按原图位置还原缩进与多列（每个页/帧可单独切换）"
             disabled={!unit}
@@ -205,7 +205,7 @@ export function ResultPanel({
             排版
           </button>
           <button
-            className={`btn tiny ${allLayoutOn ? "primary" : ""}`}
+            className={`btn tiny ${allLayoutOn ? "primary" : "ghost"}`}
             onClick={toggleAllLayout}
             title="一键对「全部任务的所有页/帧」开启或关闭排版"
             disabled={!units.length}
@@ -213,7 +213,7 @@ export function ResultPanel({
             全排
           </button>
           <button
-            className={`btn tiny ghost ${showOriginal ? "primary" : ""}`}
+            className={`btn tiny ${showOriginal ? "primary" : "ghost"}`}
             onClick={() => setShowOriginal((v) => !v)}
             title="在文本上方显示原图，便于人工核对识别结果"
             disabled={!unit?.preview}
@@ -221,7 +221,7 @@ export function ResultPanel({
             原图
           </button>
           <button
-            className={`btn tiny ghost ${findOpen ? "primary" : ""}`}
+            className={`btn tiny ${findOpen ? "primary" : "ghost"}`}
             onClick={() => setFindOpen((v) => !v)}
             title="查找（支持跨页与全部分批结果）"
           >

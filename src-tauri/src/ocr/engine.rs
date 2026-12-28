@@ -93,31 +93,72 @@ pub fn shared_environment() -> Result<&'static Environment> {
 
 pub fn create_engine(model_dir: &Path, cfg: OcrConfig) -> Result<OcrEngine> {
     let env = shared_environment()?;
+
+    // 服务器版 det 对小字号单字符（如床位号）容易漏检，而识别才是它的优势，
+    // 因此「服务器版」统一使用轻量版 det + 服务器版 rec/cls。
+    let det_src = if model_dir.file_name().map(|n| n == "server").unwrap_or(false) {
+        let bundled = crate::paths::models_dir().join("mobile").join("det.onnx");
+        let sibling = model_dir.parent().map(|p| p.join("mobile").join("det.onnx"));
+        match sibling {
+            Some(p) if p.is_file() => p,
+            _ if bundled.is_file() => bundled,
+            _ => model_dir.join("det.onnx"),
+        }
+    } else {
+        model_dir.join("det.onnx")
+    };
+
+    let build = |cfg: OcrConfig| -> Result<OcrEngine> {
+        OcrEngine::with_paths(
+            env,
+            det_src.clone(),
+            model_dir.join("rec.onnx"),
+            model_dir.join("cls.onnx"),
+            cfg,
+        )
+    };
+
     if cfg.use_gpu {
-        // 显卡/驱动不支持 DirectML 时不要让整个任务失败，回退 CPU 继续
-        match OcrEngine::new(env, model_dir, cfg.clone()) {
-            Ok(engine) => return Ok(engine),
+        match build(cfg.clone()) {
+            Ok(engine) => Ok(engine),
             Err(err) => {
                 eprintln!("[gpu] DirectML 初始化失败，回退 CPU: {err:#}");
                 let mut cpu_cfg = cfg;
                 cpu_cfg.use_gpu = false;
-                return OcrEngine::new(env, model_dir, cpu_cfg);
+                build(cpu_cfg)
             }
         }
+    } else {
+        build(cfg)
     }
-    OcrEngine::new(env, model_dir, cfg)
 }
 
 impl OcrEngine {
     pub fn new(env: &Environment, model_dir: &Path, cfg: OcrConfig) -> Result<Self> {
-        let det_path = model_dir.join("det.onnx");
-        let rec_path = model_dir.join("rec.onnx");
-        let cls_path = model_dir.join("cls.onnx");
+        Self::with_paths(
+            env,
+            model_dir.join("det.onnx"),
+            model_dir.join("rec.onnx"),
+            model_dir.join("cls.onnx"),
+            cfg,
+        )
+    }
+
+    /// 允许检测 / 识别来自不同目录（例如「轻量检测 + 服务器识别」）
+    pub fn with_paths(
+        env: &Environment,
+        det_path: std::path::PathBuf,
+        rec_path: std::path::PathBuf,
+        cls_path: std::path::PathBuf,
+        cfg: OcrConfig,
+    ) -> Result<Self> {
+        let model_dir = det_path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
 
         if !det_path.exists() || !rec_path.exists() {
             return Err(anyhow!(
-                "缺少 OCR 模型（det.onnx / rec.onnx），请确认目录完整: {}",
-                model_dir.display()
+                "缺少 OCR 模型（det.onnx / rec.onnx）：{} / {}",
+                det_path.display(),
+                rec_path.display()
             ));
         }
 

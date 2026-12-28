@@ -386,6 +386,22 @@ export default function App() {
               <button className="btn tiny" onClick={() => api.cancelAll()}>
                 全部取消
               </button>
+              <button
+                className="btn tiny"
+                disabled={!stats.done}
+                onClick={async () => {
+                  try {
+                    const fmt = settings?.outputFormat ?? "txt";
+                    const path = await api.exportAll(fmt, null);
+                    notify(`已批量导出 ${stats.done} 个结果: ${path}`);
+                  } catch (err) {
+                    notify(`批量导出失败: ${err}`);
+                  }
+                }}
+                title={`把全部已完成结果合并导出为 ${(settings?.outputFormat ?? "txt").toUpperCase()}`}
+              >
+                导出全部
+              </button>
               <button className="btn tiny ghost" onClick={() => api.removeFinished()}>
                 清理已完成
               </button>

@@ -221,6 +221,13 @@ textarea {
   background: transparent;
 }
 
+.btn.ghost.primary,
+.btn.primary.ghost {
+  background: linear-gradient(180deg, #5b95ff, #3f7bf0);
+  color: #fff;
+  border-color: #3f7bf0;
+}
+
 .btn.tiny {
   padding: 3px 9px;
   font-size: 12px;
@@ -534,6 +541,7 @@ textarea {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow: hidden;
   padding: 12px;
   gap: 8px;
 }
@@ -1151,7 +1159,8 @@ html[data-theme="light"] .modal {
 .text-blocks {
   flex: 1 1 auto;
   min-height: 0;
-  overflow-y: auto;
+  height: 0;
+  overflow-y: scroll;
   overflow-x: hidden;
   display: flex;
   flex-direction: column;

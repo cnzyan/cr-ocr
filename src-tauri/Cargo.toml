@@ -1,6 +1,6 @@
 [package]
 name = "cr-ocr"
-version = "0.5.1"
+version = "0.5.4"
 description = "本地离线 OCR 工具 (Tauri + RapidOCR)"
 authors = ["cr-ocr"]
 edition = "2021"
